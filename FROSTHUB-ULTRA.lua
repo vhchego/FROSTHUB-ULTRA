@@ -1,7 +1,7 @@
 --[[
     ❄️ FROSTHUB ULTRA ❄️
     FOV COM DRAWING + AIMBOT (XFROST) + ESP OTIMIZADO + INTERFACE COMPLETA + RADAR TÁTICO + WALLBANG CHECK
-    (LockOn removido | Fly ORIGINAL restaurado | Rebind de teclas adicionado | Velocidade máx. 1000 | Watchdog + Keep-alive)
+    (LockOn removido | Fly ORIGINAL restaurado | Rebind de teclas adicionado | Velocidade máx. 1000 | Execução infinita garantida)
 ]]
 
 local Players = game:GetService("Players")
@@ -1634,18 +1634,19 @@ end)
 
 print("[FrostHub Ultra] Carregado! ❄️")
 
--- ====================== WATCHDOG + KEEP-ALIVE DEFINITIVO ======================
--- Mantém a thread principal viva para sempre
+-- ====================== SISTEMA DE EXECUÇÃO INFINITA (BASEADO NO LOCKON) ======================
+-- 1. Corrotina principal que mantém a thread viva
 task.spawn(function()
     while true do
-        task.wait(60)
+        task.wait(1)
+        -- Apenas mantém a thread viva
     end
 end)
 
--- RenderStepped vazio para manter ativo
+-- 2. RenderStepped vazio para manter o script ativo
 RunService.RenderStepped:Connect(function() end)
 
--- Watchdog que verifica e reinicia sistemas a cada 1 segundo
+-- 3. Watchdog que verifica e reinicia sistemas caídos a cada 1 segundo
 task.spawn(function()
     while true do
         task.wait(1)
@@ -1669,6 +1670,27 @@ task.spawn(function()
             if Config.Speed.WalkEnabled and not walkLoop then
                 print("[Watchdog] Reiniciando WalkSpeed...")
                 SetWalkEnabled(true)
+            end
+            if Config.Visual.FullBrightEnabled and not fullBrightLoop then
+                print("[Watchdog] Reiniciando FullBright...")
+                SetFullBrightEnabled(true)
+            end
+        end)
+    end
+end)
+
+-- 4. Watchdog da interface (verifica se o menu foi destruído)
+task.spawn(function()
+    while true do
+        task.wait(5)
+        pcall(function()
+            if not menuScreenGui or not menuScreenGui.Parent then
+                print("[Watchdog] Reiniciando Interface...")
+                CreateMenu()
+            end
+            if not indicatorGui or not indicatorGui.Parent then
+                print("[Watchdog] Reiniciando Indicador...")
+                CreateIndicator()
             end
         end)
     end
