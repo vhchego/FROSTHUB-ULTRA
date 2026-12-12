@@ -98,8 +98,12 @@ local Config = {
 	},
 	HUD = {
 		Enabled = false,
-		X = 16,
-		Y = 16,
+		RegionX = 16,
+		RegionY = 16,
+		PingX = 16,
+		PingY = 52,
+		FpsX = 16,
+		FpsY = 88,
 	},
 	UI = {
 		MenuKey = Enum.KeyCode.F1,
@@ -151,6 +155,9 @@ local HUD_FILE = "FrostHubHUD.cfg"
 local function hud_read_file()
 	local read = env().readfile
 	if type(read) ~= "function" then
+		read = readfile
+	end
+	if type(read) ~= "function" then
 		return nil
 	end
 	local ok, content = pcall(read, HUD_FILE)
@@ -163,35 +170,72 @@ end
 local function hud_write_file(content)
 	local write = env().writefile
 	if type(write) ~= "function" then
+		write = writefile
+	end
+	if type(write) ~= "function" then
 		return false
 	end
 	local ok = pcall(write, HUD_FILE, content)
 	return ok
 end
 
-local function load_hud_state()
-	local raw = hud_read_file()
-	if not raw then
-		return
+local HUD_KEY_MAP = {
+	regx = "RegionX",
+	regy = "RegionY",
+	pingx = "PingX",
+	pingy = "PingY",
+	fpsx = "FpsX",
+	fpsy = "FpsY",
+	regionx = "RegionX",
+	regiony = "RegionY",
+}
+
+local function apply_hud_state(raw)
+	if type(raw) ~= "string" then
+		return false
 	end
-	for key, value in string.gmatch(raw, "(%w+)=(%-?%d+%.?%d*)") do
-		if key == "enabled" then
+	local parsed = false
+	for key, value in string.gmatch(raw, "([%a_]+)=(%-?%d+%.?%d*)") do
+		local lower = string.lower(key)
+		if lower == "enabled" then
 			Config.HUD.Enabled = value == "1"
-		elseif key == "x" then
-			Config.HUD.X = tonumber(value) or Config.HUD.X
-		elseif key == "y" then
-			Config.HUD.Y = tonumber(value) or Config.HUD.Y
+			parsed = true
+		else
+			local prop = HUD_KEY_MAP[lower]
+			if prop then
+				Config.HUD[prop] = tonumber(value) or Config.HUD[prop]
+				parsed = true
+			end
 		end
 	end
+	return parsed
+end
+
+local function load_hud_state()
+	if apply_hud_state(hud_read_file()) then
+		return
+	end
+	-- arquivo indisponivel (ou vazio): usa o cache da sessao, que sobrevive a reinjecao
+	apply_hud_state(env().FrostHub_HUD_State)
+end
+
+local function hud_state_payload()
+	return string.format(
+		"enabled=%d\nregx=%d\nregy=%d\npingx=%d\npingy=%d\nfpsx=%d\nfpsy=%d\n",
+		Config.HUD.Enabled and 1 or 0,
+		math.floor(Config.HUD.RegionX),
+		math.floor(Config.HUD.RegionY),
+		math.floor(Config.HUD.PingX),
+		math.floor(Config.HUD.PingY),
+		math.floor(Config.HUD.FpsX),
+		math.floor(Config.HUD.FpsY)
+	)
 end
 
 local function save_hud_state()
-	hud_write_file(string.format(
-		"enabled=%d\nx=%d\ny=%d\n",
-		Config.HUD.Enabled and 1 or 0,
-		math.floor(Config.HUD.X),
-		math.floor(Config.HUD.Y)
-	))
+	local payload = hud_state_payload()
+	env().FrostHub_HUD_State = payload
+	hud_write_file(payload)
 end
 
 load_hud_state()
@@ -260,37 +304,106 @@ local function read_ping_ms()
 	local ok, value = pcall(function()
 		return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
 	end)
-	if ok and type(value) == "number" then
-		return math.max(0, math.floor(value + 0.5))
+	if ok and type(value) == "number" and value > 0 then
+		return math.clamp(math.floor(value + 0.5), 1, 9999)
 	end
 	local ok2, ping = pcall(function()
 		return LocalPlayer:GetNetworkPing()
 	end)
-	if ok2 and type(ping) == "number" then
-		return math.max(0, math.floor(ping * 1000 + 0.5))
+	if ok2 and type(ping) == "number" and ping > 0 then
+		local ms = ping
+		if ms < 1 then
+			ms = ms * 1000
+		end
+		return math.clamp(math.floor(ms + 0.5), 1, 9999)
+	end
+	if ok and type(value) == "number" then
+		return math.max(0, math.floor(value + 0.5))
 	end
 	return 0
 end
 
-local function resolve_region()
+local function sanitize_region(value)
+	if type(value) ~= "string" then
+		return nil
+	end
+	local trimmed = string.match(value, "^%s*(.-)%s*$") or value
+	if trimmed == "" then
+		return nil
+	end
+	local upper = string.upper(trimmed)
+	if upper == "UNKNOWN" or upper == "NONE" or upper == "N/A" or upper == "NA" or upper == "??" or upper == "--" then
+		return nil
+	end
+	if string.match(upper, "^%a%a%a?$") then
+		return upper
+	end
+	return nil
+end
+
+local function try_region_api()
 	local ok, code = pcall(function()
 		return game:GetService("LocalizationService"):GetCountryRegionForPlayerAsync(LocalPlayer)
 	end)
-	if ok and type(code) == "string" and #code > 0 then
-		stats.region = string.upper(code)
+	if ok then
+		return sanitize_region(code)
+	end
+	return nil
+end
+
+local function try_region_locale()
+	local ok, service = pcall(function()
+		return game:GetService("LocalizationService")
+	end)
+	if not ok or not service then
+		return nil
+	end
+	for _, prop in ipairs({ "SystemLocaleId", "RobloxLocaleId" }) do
+		local ok2, locale = pcall(function()
+			return service[prop]
+		end)
+		if ok2 and type(locale) == "string" and locale ~= "" then
+			local short = string.match(locale, "[-_](%a%a%a?)$") or string.match(locale, "^(%a%a)")
+			local valid = sanitize_region(short)
+			if valid then
+				return valid
+			end
+		end
+	end
+	return nil
+end
+
+local function resolve_region()
+	local fallback = try_region_locale()
+	if fallback then
+		stats.region = fallback
+	end
+	local code = try_region_api()
+	if code then
+		stats.region = code
 		return
 	end
-	local ok2, locale = pcall(function()
-		return game:GetService("LocalizationService").RobloxLocaleId
-	end)
-	if ok2 and type(locale) == "string" and #locale > 0 then
-		local short = string.match(locale, "[-_](%a%a%a?)$") or string.match(locale, "^(%a%a)")
-		if short then
-			stats.region = string.upper(short)
+	-- join instavel: tenta mais algumas vezes antes de aceitar o locale
+	for _ = 1, 4 do
+		task.wait(1)
+		code = try_region_api()
+		if code then
+			stats.region = code
 			return
 		end
 	end
-	stats.region = "--"
+	-- locale pode nao refletir o pais do servidor; se a API responder depois, corrige
+	for _ = 1, 6 do
+		task.wait(5)
+		code = try_region_api()
+		if code then
+			stats.region = code
+			return
+		end
+	end
+	if not fallback then
+		stats.region = "--"
+	end
 end
 
 local function start_stats()
@@ -3379,8 +3492,8 @@ local function create_indicator()
 	end))
 end
 
--- ====================== HUD (regiao/ping/fps na tela) ======================
-local hud = { gui = nil, frame = nil, conns = {}, tweens = {} }
+-- ====================== HUD (regiao/ping/fps na tela, 3 chips moveis) ======================
+local hud = { gui = nil, chips = {}, conns = {}, tweens = {} }
 
 local function hud_track(conn)
 	table.insert(hud.conns, conn)
@@ -3403,19 +3516,50 @@ local function hud_tween(obj, info, props)
 	return tween
 end
 
-local function clamp_hud()
-	local frame = hud.frame
-	if not frame then
-		return
-	end
-	local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-	local size = frame.AbsoluteSize
+local function hud_viewport()
+	return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+end
+
+local HUD_CHIP_GAP = 4
+
+local function chip_size(chip)
+	local size = chip.frame.AbsoluteSize
 	if size.X <= 1 or size.Y <= 1 then
-		size = Vector2.new(146, 32)
+		size = Vector2.new(96, 28)
 	end
-	Config.HUD.X = math.clamp(Config.HUD.X, 4, math.max(4, view.X - size.X - 4))
-	Config.HUD.Y = math.clamp(Config.HUD.Y, 4, math.max(4, view.Y - size.Y - 4))
-	frame.Position = UDim2.fromOffset(Config.HUD.X, Config.HUD.Y)
+	return size
+end
+
+local function hits_other(chip, x, y)
+	local size = chip_size(chip)
+	local gap = HUD_CHIP_GAP
+	for _, other in ipairs(hud.chips) do
+		if other ~= chip then
+			local osize = chip_size(other)
+			if x < other.x + osize.X + gap and x + size.X + gap > other.x
+				and y < other.y + osize.Y + gap and y + size.Y + gap > other.y then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function apply_chip(chip, x, y)
+	local view = hud_viewport()
+	local size = chip_size(chip)
+	chip.x = math.clamp(x, 4, math.max(4, view.X - size.X - 4))
+	chip.y = math.clamp(y, 4, math.max(4, view.Y - size.Y - 4))
+	chip.frame.Position = UDim2.fromOffset(chip.x, chip.y)
+	Config.HUD[chip.prefix .. "X"] = math.floor(chip.x)
+	Config.HUD[chip.prefix .. "Y"] = math.floor(chip.y)
+end
+
+local function clamp_chip(chip, persist)
+	apply_chip(chip, chip.x, chip.y)
+	if persist then
+		save_hud_state()
+	end
 end
 
 set_hud_enabled = function(state)
@@ -3424,7 +3568,9 @@ set_hud_enabled = function(state)
 		hud.gui.Enabled = Config.HUD.Enabled
 	end
 	if Config.HUD.Enabled then
-		clamp_hud()
+		for _, chip in ipairs(hud.chips) do
+			clamp_chip(chip, false)
+		end
 	end
 	save_hud_state()
 end
@@ -3442,107 +3588,188 @@ local function create_hud()
 		end)
 	end
 	hud.tweens = {}
+	hud.chips = {}
 	if hud.gui then
 		hud.gui:Destroy()
 		hud.gui = nil
 	end
-	hud.frame = nil
 
 	local screen = Instance.new("ScreenGui")
 	screen.Name = "FrostHubHUD"
 	screen.ResetOnSpawn = false
 	screen.IgnoreGuiInset = true
-	screen.DisplayOrder = 10000 -- acima do painel: da pra arrastar o HUD com o menu aberto
+	screen.DisplayOrder = 10000 -- acima do painel: da pra arrastar cada chip com o menu aberto
 	screen.Enabled = Config.HUD.Enabled
 	screen.Parent = get_ui_parent()
 	protect_gui(screen)
 	hud.gui = screen
 
-	local pill = Instance.new("Frame")
-	pill.Name = "HudPill"
-	pill.Size = UDim2.fromOffset(146, 32)
-	pill.Position = UDim2.fromOffset(Config.HUD.X, Config.HUD.Y)
-	pill.BackgroundColor3 = Color3.fromRGB(6, 12, 24)
-	pill.BackgroundTransparency = 0.06
-	pill.BorderSizePixel = 0
-	pill.Parent = screen
-	add_corner(pill, 10)
-	hud.frame = pill
+	local defs = {
+		{ prefix = "Region", caption = "REG", color = Config.UI.Accent2Color },
+		{ prefix = "Ping", caption = "PING", color = Config.UI.AccentColor },
+		{ prefix = "Fps", caption = "FPS", color = Color3.new(1, 1, 1) },
+	}
 
-	local bg = add_gradient(pill, {
-		{ 0, Color3.fromRGB(10, 24, 44) },
-		{ 0.55, Color3.fromRGB(6, 14, 28) },
-		{ 1, Color3.fromRGB(4, 8, 18) },
-	}, 8)
-	bg.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.04),
-		NumberSequenceKeypoint.new(1, 0.3),
-	})
+	for _, def in ipairs(defs) do
+		local chip = {
+			prefix = def.prefix,
+			x = Config.HUD[def.prefix .. "X"] or 16,
+			y = Config.HUD[def.prefix .. "Y"] or 16,
+		}
 
-	add_stroke(pill, Config.UI.AccentColor, 4, 0.86)
-	local runner = add_stroke(pill, Color3.new(1, 1, 1), 1.5, 0)
-	runner.LineJoinMode = Enum.LineJoinMode.Round
-	local runner_gradient = Instance.new("UIGradient")
-	runner_gradient.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Config.UI.AccentColor),
-		ColorSequenceKeypoint.new(0.5, Config.UI.Accent2Color),
-		ColorSequenceKeypoint.new(1, Config.UI.AccentColor),
-	})
-	runner_gradient.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 1),
-		NumberSequenceKeypoint.new(0.16, 0),
-		NumberSequenceKeypoint.new(0.34, 1),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	runner_gradient.Parent = runner
-	hud_tween(runner_gradient, TweenInfo.new(2.4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {
-		Rotation = 360,
-	})
+		local frame = Instance.new("Frame")
+		frame.Name = "Hud" .. def.prefix
+		frame.Size = UDim2.fromOffset(96, 28)
+		frame.Position = UDim2.fromOffset(chip.x, chip.y)
+		frame.BackgroundColor3 = Color3.fromRGB(6, 12, 24)
+		frame.BackgroundTransparency = 0.06
+		frame.BorderSizePixel = 0
+		frame.Parent = screen
+		add_corner(frame, 9)
+		chip.frame = frame
 
-	local function make_column(x, caption, color)
+		local bg = add_gradient(frame, {
+			{ 0, Color3.fromRGB(10, 24, 44) },
+			{ 0.55, Color3.fromRGB(6, 14, 28) },
+			{ 1, Color3.fromRGB(4, 8, 18) },
+		}, 8)
+		bg.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.04),
+			NumberSequenceKeypoint.new(1, 0.3),
+		})
+
+		add_stroke(frame, Config.UI.AccentColor, 3, 0.88)
+		local runner = add_stroke(frame, Color3.new(1, 1, 1), 1.2, 0)
+		runner.LineJoinMode = Enum.LineJoinMode.Round
+		local runner_gradient = Instance.new("UIGradient")
+		runner_gradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Config.UI.AccentColor),
+			ColorSequenceKeypoint.new(0.5, Config.UI.Accent2Color),
+			ColorSequenceKeypoint.new(1, Config.UI.AccentColor),
+		})
+		runner_gradient.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.16, 0),
+			NumberSequenceKeypoint.new(0.34, 1),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		runner_gradient.Parent = runner
+		hud_tween(runner_gradient, TweenInfo.new(2.8, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {
+			Rotation = 360,
+		})
+
+		local caption = Instance.new("TextLabel")
+		caption.Size = UDim2.new(0, 36, 1, 0)
+		caption.Position = UDim2.new(0, 8, 0, 0)
+		caption.BackgroundTransparency = 1
+		caption.Text = def.caption
+		caption.TextColor3 = Config.UI.SubTextColor
+		caption.TextTransparency = 0.15
+		caption.Font = Enum.Font.Code
+		caption.TextSize = 7
+		caption.TextXAlignment = Enum.TextXAlignment.Left
+		caption.Parent = frame
+
 		local value = Instance.new("TextLabel")
-		value.Size = UDim2.fromOffset(40, 13)
-		value.Position = UDim2.new(0, x, 0, 4)
+		value.Size = UDim2.new(1, -54, 1, 0)
+		value.Position = UDim2.new(0, 46, 0, 0)
 		value.BackgroundTransparency = 1
 		value.Text = "--"
-		value.TextColor3 = color
+		value.TextColor3 = def.color
 		value.Font = Enum.Font.GothamBold
 		value.TextSize = 11
-		value.TextXAlignment = Enum.TextXAlignment.Center
-		value.Parent = pill
+		value.TextXAlignment = Enum.TextXAlignment.Right
+		value.Parent = frame
+		chip.value = value
 
-		local label = Instance.new("TextLabel")
-		label.Size = UDim2.fromOffset(40, 8)
-		label.Position = UDim2.new(0, x, 0, 18)
-		label.BackgroundTransparency = 1
-		label.Text = caption
-		label.TextColor3 = Config.UI.SubTextColor
-		label.TextTransparency = 0.25
-		label.Font = Enum.Font.Code
-		label.TextSize = 6
-		label.TextXAlignment = Enum.TextXAlignment.Center
-		label.Parent = pill
-		return value
+		local hit = Instance.new("TextButton")
+		hit.Size = UDim2.fromScale(1, 1)
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.AutoButtonColor = false
+		hit.Parent = frame
+
+		local dragging = false
+		local drag_start = nil
+		local drag_origin = nil
+		hud_track(hit.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			dragging = true
+			drag_start = input.Position
+			drag_origin = Vector2.new(chip.x, chip.y)
+		end))
+		hud_track(UserInputService.InputChanged:Connect(function(input)
+			if not dragging then
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			local delta = input.Position - drag_start
+			local view = hud_viewport()
+			local size = chip_size(chip)
+			local nx = math.clamp(drag_origin.X + delta.X, 4, math.max(4, view.X - size.X - 4))
+			local ny = math.clamp(drag_origin.Y + delta.Y, 4, math.max(4, view.Y - size.Y - 4))
+			if not hits_other(chip, nx, ny) then
+				apply_chip(chip, nx, ny)
+			elseif not hits_other(chip, nx, chip.y) then
+				apply_chip(chip, nx, chip.y)
+			elseif not hits_other(chip, chip.x, ny) then
+				apply_chip(chip, chip.x, ny)
+			end
+		end))
+		hud_track(UserInputService.InputEnded:Connect(function(input)
+			if not dragging then
+				return
+			end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			dragging = false
+			clamp_chip(chip, true)
+		end))
+
+		table.insert(hud.chips, chip)
+		local guard = 0
+		while hits_other(chip, chip.x, chip.y) and guard < 40 do
+			chip.y = chip.y + chip_size(chip).Y + HUD_CHIP_GAP
+			guard = guard + 1
+		end
+		if hits_other(chip, chip.x, chip.y) then
+			-- config antigo com chips sobrepostos: acha o primeiro slot livre na tela
+			local view = hud_viewport()
+			local placed = false
+			for row = 0, 24 do
+				for col = 0, 16 do
+					local gx = 8 + col * (96 + HUD_CHIP_GAP)
+					local gy = 8 + row * (28 + HUD_CHIP_GAP)
+					if gx + 96 <= view.X - 4 and gy + 28 <= view.Y - 4 and not hits_other(chip, gx, gy) then
+						chip.x = gx
+						chip.y = gy
+						placed = true
+						break
+					end
+				end
+				if placed then
+					break
+				end
+			end
+		end
+		clamp_chip(chip, false)
 	end
 
-	local region_value = make_column(8, "REG", Config.UI.Accent2Color)
-	local ping_value = make_column(54, "PING", Config.UI.AccentColor)
-	local fps_value = make_column(100, "FPS", Color3.new(1, 1, 1))
-
-	local hit = Instance.new("TextButton")
-	hit.Size = UDim2.fromScale(1, 1)
-	hit.BackgroundTransparency = 1
-	hit.Text = ""
-	hit.AutoButtonColor = false
-	hit.Parent = pill
-
 	local function refresh_hud()
-		if not pill.Parent then
+		if not (hud.gui and hud.gui.Parent) then
 			return
 		end
-		region_value.Text = stats.region
-		ping_value.Text = stats.ping .. "ms"
-		fps_value.Text = tostring(stats.fps)
+		local values = { stats.region, stats.ping .. "ms", tostring(stats.fps) }
+		for index, chip in ipairs(hud.chips) do
+			if chip.frame.Parent and values[index] then
+				chip.value.Text = values[index]
+			end
+		end
 	end
 	refresh_hud()
 
@@ -3554,43 +3781,8 @@ local function create_hud()
 			refresh_hud()
 		end
 	end))
-
-	local dragging = false
-	local drag_start = nil
-	local drag_origin = nil
-	hud_track(hit.InputBegan:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-		dragging = true
-		drag_start = input.Position
-		drag_origin = Vector2.new(Config.HUD.X, Config.HUD.Y)
-	end))
-	hud_track(UserInputService.InputChanged:Connect(function(input)
-		if not dragging then
-			return
-		end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-		local delta = input.Position - drag_start
-		Config.HUD.X = drag_origin.X + delta.X
-		Config.HUD.Y = drag_origin.Y + delta.Y
-		clamp_hud()
-	end))
-	hud_track(UserInputService.InputEnded:Connect(function(input)
-		if not dragging then
-			return
-		end
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
-			return
-		end
-		dragging = false
-		clamp_hud()
-		save_hud_state()
-	end))
-
-	clamp_hud()
+	-- persiste o estado ja resolvido (posicoes carregadas e clampadas)
+	pcall(save_hud_state)
 end
 
 -- ====================== NOTIFICACAO ======================
@@ -4271,7 +4463,6 @@ unload = function()
 		hud.gui:Destroy()
 		hud.gui = nil
 	end
-	hud.frame = nil
 	pcall(save_hud_state)
 	if fov_circle then
 		pcall(function()
