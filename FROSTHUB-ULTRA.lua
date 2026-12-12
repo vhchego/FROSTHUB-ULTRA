@@ -96,6 +96,11 @@ local Config = {
 		Range = 250,
 		FrostFilter = false,
 	},
+	HUD = {
+		Enabled = false,
+		X = 16,
+		Y = 16,
+	},
 	UI = {
 		MenuKey = Enum.KeyCode.F1,
 		AimbotKey = Enum.KeyCode.F2,
@@ -139,6 +144,57 @@ do
 	end
 	env().FrostHub_Unload = nil
 end
+
+-- ====================== HUD PERSISTENCIA ======================
+local HUD_FILE = "FrostHubHUD.cfg"
+
+local function hud_read_file()
+	local read = env().readfile
+	if type(read) ~= "function" then
+		return nil
+	end
+	local ok, content = pcall(read, HUD_FILE)
+	if ok and type(content) == "string" then
+		return content
+	end
+	return nil
+end
+
+local function hud_write_file(content)
+	local write = env().writefile
+	if type(write) ~= "function" then
+		return false
+	end
+	local ok = pcall(write, HUD_FILE, content)
+	return ok
+end
+
+local function load_hud_state()
+	local raw = hud_read_file()
+	if not raw then
+		return
+	end
+	for key, value in string.gmatch(raw, "(%w+)=(%-?%d+%.?%d*)") do
+		if key == "enabled" then
+			Config.HUD.Enabled = value == "1"
+		elseif key == "x" then
+			Config.HUD.X = tonumber(value) or Config.HUD.X
+		elseif key == "y" then
+			Config.HUD.Y = tonumber(value) or Config.HUD.Y
+		end
+	end
+end
+
+local function save_hud_state()
+	hud_write_file(string.format(
+		"enabled=%d\nx=%d\ny=%d\n",
+		Config.HUD.Enabled and 1 or 0,
+		math.floor(Config.HUD.X),
+		math.floor(Config.HUD.Y)
+	))
+end
+
+load_hud_state()
 
 local KeyBinds = {
 	{ id = "Menu", label = "Menu", key = "MenuKey" },
@@ -188,8 +244,78 @@ local ui = {
 	reopen_after_close = false,
 }
 
+-- ====================== STATS (regiao, ping, fps) ======================
+local stats = {
+	fps = 0,
+	ping = 0,
+	region = "--",
+}
+
+local stats_conn = nil
+local stats_frames = 0
+local stats_elapsed = 0
+local stats_ping_clock = 0
+
+local function read_ping_ms()
+	local ok, value = pcall(function()
+		return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	if ok and type(value) == "number" then
+		return math.max(0, math.floor(value + 0.5))
+	end
+	local ok2, ping = pcall(function()
+		return LocalPlayer:GetNetworkPing()
+	end)
+	if ok2 and type(ping) == "number" then
+		return math.max(0, math.floor(ping * 1000 + 0.5))
+	end
+	return 0
+end
+
+local function resolve_region()
+	local ok, code = pcall(function()
+		return game:GetService("LocalizationService"):GetCountryRegionForPlayerAsync(LocalPlayer)
+	end)
+	if ok and type(code) == "string" and #code > 0 then
+		stats.region = string.upper(code)
+		return
+	end
+	local ok2, locale = pcall(function()
+		return game:GetService("LocalizationService").RobloxLocaleId
+	end)
+	if ok2 and type(locale) == "string" and #locale > 0 then
+		local short = string.match(locale, "[-_](%a%a%a?)$") or string.match(locale, "^(%a%a)")
+		if short then
+			stats.region = string.upper(short)
+			return
+		end
+	end
+	stats.region = "--"
+end
+
+local function start_stats()
+	stats.fps = 60
+	stats.ping = read_ping_ms()
+	task.spawn(resolve_region)
+	stats_conn = RunService.RenderStepped:Connect(function(dt)
+		stats_frames = stats_frames + 1
+		stats_elapsed = stats_elapsed + dt
+		if stats_elapsed >= 0.5 then
+			stats.fps = math.floor(stats_frames / stats_elapsed + 0.5)
+			stats_frames = 0
+			stats_elapsed = 0
+			stats_ping_clock = stats_ping_clock + 0.5
+			if stats_ping_clock >= 1 then
+				stats_ping_clock = 0
+				stats.ping = read_ping_ms()
+			end
+		end
+	end)
+end
+
 local open_menu
 local unload
+local set_hud_enabled
 
 local CURSOR_BIND = "FrostHubCursor"
 local cursor_lock = false
@@ -1895,14 +2021,125 @@ local function create_menu()
 	add_corner(tab_bar, 12)
 	add_stroke(tab_bar, Config.UI.BorderColor, 1, 0.9)
 
+	-- cartao de perfil: avatar em circulo com borda girando + nome + regiao/ping/fps
+	local profile_card = Instance.new("Frame")
+	profile_card.Name = "Profile"
+	profile_card.Size = UDim2.fromOffset(128, 48)
+	profile_card.Position = UDim2.new(0, 18, 0, 60)
+	profile_card.BackgroundColor3 = Config.UI.PanelColor
+	profile_card.BackgroundTransparency = 0.08
+	profile_card.BorderSizePixel = 0
+	profile_card.Parent = frame
+	add_corner(profile_card, 11)
+	add_stroke(profile_card, Config.UI.BorderColor, 1, 0.85)
+	local profile_runner = add_stroke(profile_card, Color3.new(1, 1, 1), 1.5, 0)
+	profile_runner.LineJoinMode = Enum.LineJoinMode.Round
+	local profile_runner_gradient = Instance.new("UIGradient")
+	profile_runner_gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Config.UI.AccentColor),
+		ColorSequenceKeypoint.new(0.5, Config.UI.Accent2Color),
+		ColorSequenceKeypoint.new(1, Config.UI.AccentColor),
+	})
+	profile_runner_gradient.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.16, 0),
+		NumberSequenceKeypoint.new(0.34, 1),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	profile_runner_gradient.Parent = profile_runner
+	deco_tween(profile_runner_gradient, TweenInfo.new(3.4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {
+		Rotation = 360,
+	})
+
+	local profile_avatar = Instance.new("Frame")
+	profile_avatar.Size = UDim2.fromOffset(36, 36)
+	profile_avatar.Position = UDim2.new(0, 6, 0.5, -18)
+	profile_avatar.BackgroundColor3 = Config.UI.ControlColor
+	profile_avatar.BorderSizePixel = 0
+	profile_avatar.Parent = profile_card
+	add_corner(profile_avatar, 18)
+	add_gradient(profile_avatar, {
+		{ 0, Config.UI.AccentColor },
+		{ 1, Config.UI.Accent2Color },
+	}, 120)
+
+	local profile_avatar_image = Instance.new("ImageLabel")
+	profile_avatar_image.Size = UDim2.fromScale(1, 1)
+	profile_avatar_image.BackgroundTransparency = 1
+	profile_avatar_image.Image = ""
+	profile_avatar_image.ScaleType = Enum.ScaleType.Crop
+	profile_avatar_image.Parent = profile_avatar
+	add_corner(profile_avatar_image, 18)
+
+	local profile_ring = add_stroke(profile_avatar, Color3.new(1, 1, 1), 1.5, 0.1)
+	local profile_ring_gradient = Instance.new("UIGradient")
+	profile_ring_gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+		ColorSequenceKeypoint.new(0.35, Config.UI.AccentColor),
+		ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+	})
+	profile_ring_gradient.Parent = profile_ring
+	deco_tween(profile_ring_gradient, TweenInfo.new(2.6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {
+		Rotation = 360,
+	})
+
+	local profile_name = Instance.new("TextLabel")
+	profile_name.Size = UDim2.new(1, -52, 0, 13)
+	profile_name.Position = UDim2.new(0, 48, 0, 6)
+	profile_name.BackgroundTransparency = 1
+	profile_name.Text = LocalPlayer.Name
+	profile_name.TextColor3 = Config.UI.TextColor
+	profile_name.Font = Enum.Font.GothamBold
+	profile_name.TextSize = 11
+	profile_name.TextXAlignment = Enum.TextXAlignment.Left
+	profile_name.TextTruncate = Enum.TextTruncate.AtEnd
+	profile_name.Parent = profile_card
+
+	local profile_stats = Instance.new("TextLabel")
+	profile_stats.Size = UDim2.new(1, -52, 0, 11)
+	profile_stats.Position = UDim2.new(0, 48, 0, 21)
+	profile_stats.BackgroundTransparency = 1
+	profile_stats.Text = "--"
+	profile_stats.TextColor3 = Config.UI.AccentColor
+	profile_stats.Font = Enum.Font.Code
+	profile_stats.TextSize = 8
+	profile_stats.TextXAlignment = Enum.TextXAlignment.Left
+	profile_stats.TextTruncate = Enum.TextTruncate.AtEnd
+	profile_stats.Parent = profile_card
+
+	local function refresh_profile()
+		if not profile_card.Parent then
+			return
+		end
+		profile_stats.Text = string.format("%s %dms %dfps", stats.region, stats.ping, stats.fps)
+	end
+	refresh_profile()
+	local profile_clock = 0
+	ui_track(RunService.RenderStepped:Connect(function(dt)
+		profile_clock = profile_clock + dt
+		if profile_clock >= 0.4 then
+			profile_clock = 0
+			refresh_profile()
+		end
+	end))
+
+	task.spawn(function()
+		local ok, image = pcall(function()
+			return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+		end)
+		if ok and type(image) == "string" and profile_avatar_image.Parent then
+			profile_avatar_image.Image = image
+		end
+	end)
+
 	local side_padding = Instance.new("UIPadding")
-	side_padding.PaddingTop = UDim.new(0, 8)
+	side_padding.PaddingTop = UDim.new(0, 62)
 	side_padding.PaddingLeft = UDim.new(0, 6)
 	side_padding.PaddingRight = UDim.new(0, 6)
 	side_padding.Parent = tab_bar
 
 	local side_list = Instance.new("UIListLayout")
-	side_list.Padding = UDim.new(0, 5)
+	side_list.Padding = UDim.new(0, 4)
 	side_list.SortOrder = Enum.SortOrder.LayoutOrder
 	side_list.Parent = tab_bar
 
@@ -2143,7 +2380,7 @@ local function create_menu()
 
 	for index, name in ipairs(tab_names) do
 		local holder = Instance.new("TextButton")
-		holder.Size = UDim2.new(1, 0, 0, 32)
+		holder.Size = UDim2.new(1, 0, 0, 30)
 		holder.BackgroundTransparency = 1
 		holder.Text = ""
 		holder.AutoButtonColor = false
@@ -2651,6 +2888,10 @@ local function create_menu()
 	create_toggle(visual_page, y, "☀️ Full Bright", Config.Visual, "FullBrightEnabled", function(state)
 		set_fullbright_enabled(state)
 	end, "FullBright")
+	y = y + 40
+	create_toggle(visual_page, y, "📊 HUD Regiao/Ping/FPS", Config.HUD, "Enabled", function(state)
+		set_hud_enabled(state)
+	end, "HUD")
 	intro_collect = nil
 
 	-- ===== ABA RADAR =====
@@ -3136,6 +3377,220 @@ local function create_indicator()
 			end
 		end
 	end))
+end
+
+-- ====================== HUD (regiao/ping/fps na tela) ======================
+local hud = { gui = nil, frame = nil, conns = {}, tweens = {} }
+
+local function hud_track(conn)
+	table.insert(hud.conns, conn)
+	return conn
+end
+
+local function hud_tween(obj, info, props)
+	local tween = TweenService:Create(obj, info, props)
+	table.insert(hud.tweens, tween)
+	if #hud.tweens > 80 then
+		local keep = {}
+		for _, tw in ipairs(hud.tweens) do
+			if tw.PlaybackState == Enum.PlaybackState.Playing then
+				table.insert(keep, tw)
+			end
+		end
+		hud.tweens = keep
+	end
+	tween:Play()
+	return tween
+end
+
+local function clamp_hud()
+	local frame = hud.frame
+	if not frame then
+		return
+	end
+	local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local size = frame.AbsoluteSize
+	if size.X <= 1 or size.Y <= 1 then
+		size = Vector2.new(146, 32)
+	end
+	Config.HUD.X = math.clamp(Config.HUD.X, 4, math.max(4, view.X - size.X - 4))
+	Config.HUD.Y = math.clamp(Config.HUD.Y, 4, math.max(4, view.Y - size.Y - 4))
+	frame.Position = UDim2.fromOffset(Config.HUD.X, Config.HUD.Y)
+end
+
+set_hud_enabled = function(state)
+	Config.HUD.Enabled = state == true
+	if hud.gui then
+		hud.gui.Enabled = Config.HUD.Enabled
+	end
+	if Config.HUD.Enabled then
+		clamp_hud()
+	end
+	save_hud_state()
+end
+
+local function create_hud()
+	for _, conn in ipairs(hud.conns) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	hud.conns = {}
+	for _, tween in ipairs(hud.tweens) do
+		pcall(function()
+			tween:Cancel()
+		end)
+	end
+	hud.tweens = {}
+	if hud.gui then
+		hud.gui:Destroy()
+		hud.gui = nil
+	end
+	hud.frame = nil
+
+	local screen = Instance.new("ScreenGui")
+	screen.Name = "FrostHubHUD"
+	screen.ResetOnSpawn = false
+	screen.IgnoreGuiInset = true
+	screen.DisplayOrder = 10000 -- acima do painel: da pra arrastar o HUD com o menu aberto
+	screen.Enabled = Config.HUD.Enabled
+	screen.Parent = get_ui_parent()
+	protect_gui(screen)
+	hud.gui = screen
+
+	local pill = Instance.new("Frame")
+	pill.Name = "HudPill"
+	pill.Size = UDim2.fromOffset(146, 32)
+	pill.Position = UDim2.fromOffset(Config.HUD.X, Config.HUD.Y)
+	pill.BackgroundColor3 = Color3.fromRGB(6, 12, 24)
+	pill.BackgroundTransparency = 0.06
+	pill.BorderSizePixel = 0
+	pill.Parent = screen
+	add_corner(pill, 10)
+	hud.frame = pill
+
+	local bg = add_gradient(pill, {
+		{ 0, Color3.fromRGB(10, 24, 44) },
+		{ 0.55, Color3.fromRGB(6, 14, 28) },
+		{ 1, Color3.fromRGB(4, 8, 18) },
+	}, 8)
+	bg.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.04),
+		NumberSequenceKeypoint.new(1, 0.3),
+	})
+
+	add_stroke(pill, Config.UI.AccentColor, 4, 0.86)
+	local runner = add_stroke(pill, Color3.new(1, 1, 1), 1.5, 0)
+	runner.LineJoinMode = Enum.LineJoinMode.Round
+	local runner_gradient = Instance.new("UIGradient")
+	runner_gradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Config.UI.AccentColor),
+		ColorSequenceKeypoint.new(0.5, Config.UI.Accent2Color),
+		ColorSequenceKeypoint.new(1, Config.UI.AccentColor),
+	})
+	runner_gradient.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.16, 0),
+		NumberSequenceKeypoint.new(0.34, 1),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	runner_gradient.Parent = runner
+	hud_tween(runner_gradient, TweenInfo.new(2.4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), {
+		Rotation = 360,
+	})
+
+	local function make_column(x, caption, color)
+		local value = Instance.new("TextLabel")
+		value.Size = UDim2.fromOffset(40, 13)
+		value.Position = UDim2.new(0, x, 0, 4)
+		value.BackgroundTransparency = 1
+		value.Text = "--"
+		value.TextColor3 = color
+		value.Font = Enum.Font.GothamBold
+		value.TextSize = 11
+		value.TextXAlignment = Enum.TextXAlignment.Center
+		value.Parent = pill
+
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.fromOffset(40, 8)
+		label.Position = UDim2.new(0, x, 0, 18)
+		label.BackgroundTransparency = 1
+		label.Text = caption
+		label.TextColor3 = Config.UI.SubTextColor
+		label.TextTransparency = 0.25
+		label.Font = Enum.Font.Code
+		label.TextSize = 6
+		label.TextXAlignment = Enum.TextXAlignment.Center
+		label.Parent = pill
+		return value
+	end
+
+	local region_value = make_column(8, "REG", Config.UI.Accent2Color)
+	local ping_value = make_column(54, "PING", Config.UI.AccentColor)
+	local fps_value = make_column(100, "FPS", Color3.new(1, 1, 1))
+
+	local hit = Instance.new("TextButton")
+	hit.Size = UDim2.fromScale(1, 1)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.AutoButtonColor = false
+	hit.Parent = pill
+
+	local function refresh_hud()
+		if not pill.Parent then
+			return
+		end
+		region_value.Text = stats.region
+		ping_value.Text = stats.ping .. "ms"
+		fps_value.Text = tostring(stats.fps)
+	end
+	refresh_hud()
+
+	local hud_clock = 0
+	hud_track(RunService.RenderStepped:Connect(function(dt)
+		hud_clock = hud_clock + dt
+		if hud_clock >= 0.25 then
+			hud_clock = 0
+			refresh_hud()
+		end
+	end))
+
+	local dragging = false
+	local drag_start = nil
+	local drag_origin = nil
+	hud_track(hit.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		dragging = true
+		drag_start = input.Position
+		drag_origin = Vector2.new(Config.HUD.X, Config.HUD.Y)
+	end))
+	hud_track(UserInputService.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local delta = input.Position - drag_start
+		Config.HUD.X = drag_origin.X + delta.X
+		Config.HUD.Y = drag_origin.Y + delta.Y
+		clamp_hud()
+	end))
+	hud_track(UserInputService.InputEnded:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		dragging = false
+		clamp_hud()
+		save_hud_state()
+	end))
+
+	clamp_hud()
 end
 
 -- ====================== NOTIFICACAO ======================
@@ -3794,6 +4249,30 @@ unload = function()
 		indicator.gui:Destroy()
 		indicator.gui = nil
 	end
+	if stats_conn then
+		pcall(function()
+			stats_conn:Disconnect()
+		end)
+		stats_conn = nil
+	end
+	for _, conn in ipairs(hud.conns) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	hud.conns = {}
+	for _, tween in ipairs(hud.tweens) do
+		pcall(function()
+			tween:Cancel()
+		end)
+	end
+	hud.tweens = {}
+	if hud.gui then
+		hud.gui:Destroy()
+		hud.gui = nil
+	end
+	hud.frame = nil
+	pcall(save_hud_state)
 	if fov_circle then
 		pcall(function()
 			fov_circle:Remove()
@@ -3823,7 +4302,9 @@ pcall(function()
 end)
 RunService:BindToRenderStep(AIM_BIND, Enum.RenderPriority.Camera.Value + 5, aim_frame)
 
+start_stats()
 create_indicator()
+create_hud()
 create_loading(function()
 	if unload_flag then
 		return
