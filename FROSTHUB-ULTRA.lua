@@ -47,13 +47,14 @@ end
 
 -- ====================== CONFIG ======================
 local Config = {
+	Version = "V2.9",
 	TeamCheck = true,
 	Aimbot = {
 		Enabled = false,
 		AimKey = Enum.UserInputType.MouseButton2,
 		FOV = 140,
 		Smoothness = 0,
-		AimPart = "Head",
+		TargetMode = "Head",
 		ShowFOV = true,
 		FOVColor = Color3.fromRGB(155, 232, 255),
 		VisibleCheck = true,
@@ -1218,46 +1219,104 @@ local AIM_BIND = "FrostHubAim"
 
 local aim_target_player = nil
 local aim_target_time = 0
+local aim_target_part = nil
+local aim_target_mode = nil
+
+local AIM_RANDOM_PARTS = {
+	"UpperTorso",
+	"LowerTorso",
+	"Torso",
+	"LeftUpperArm",
+	"RightUpperArm",
+	"LeftUpperLeg",
+	"RightUpperLeg",
+	"Left Arm",
+	"Right Arm",
+	"Left Leg",
+	"Right Leg",
+}
+
+local function first_body_part(char, names)
+	if not char then
+		return nil
+	end
+	for _, name in ipairs(names) do
+		local part = char:FindFirstChild(name)
+		if part and part:IsA("BasePart") then
+			return part
+		end
+	end
+	return nil
+end
+
+local function scan_aim_part(char)
+	local mode = Config.Aimbot.TargetMode
+	if mode == "Torso" or mode == "Random" then
+		return first_body_part(char, { "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart", "Head" })
+	end
+	return first_body_part(char, { "Head", "HumanoidRootPart" })
+end
+
+local function lock_aim_part(char)
+	local mode = Config.Aimbot.TargetMode
+	if mode == "Torso" then
+		return first_body_part(char, { "UpperTorso", "Torso", "LowerTorso", "HumanoidRootPart", "Head" })
+	elseif mode == "Random" then
+		local available = {}
+		for _, name in ipairs(AIM_RANDOM_PARTS) do
+			local part = char and char:FindFirstChild(name)
+			if part and part:IsA("BasePart") then
+				table.insert(available, part)
+			end
+		end
+		if #available > 0 then
+			return available[math.random(1, #available)]
+		end
+		return first_body_part(char, { "UpperTorso", "Torso", "HumanoidRootPart", "Head" })
+	end
+	return first_body_part(char, { "Head", "HumanoidRootPart" })
+end
 
 local function pick_aim_target(cam, center)
 	local now = os.clock()
+	local mode = Config.Aimbot.TargetMode
 
-	local cur_part = nil
+	local cur_anchor = nil
 	local cur_dist = math.huge
 	if aim_target_player and (now - aim_target_time) < 0.6 and is_enemy(aim_target_player) then
 		local char = aim_target_player.Character
-		local part = char and char:FindFirstChild(Config.Aimbot.AimPart)
-		if part then
-			local screen, on_screen = cam:WorldToViewportPoint(part.Position)
+		local anchor = char and scan_aim_part(char)
+		if anchor then
+			local screen, on_screen = cam:WorldToViewportPoint(anchor.Position)
 			if on_screen then
 				local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
 				if dist <= Config.Aimbot.FOV * 1.35 then
-					if not Config.Aimbot.VisibleCheck or is_visible(part) then
-						cur_part = part
+					if not Config.Aimbot.VisibleCheck or is_visible(anchor) then
+						cur_anchor = anchor
 						cur_dist = dist
 					end
 				end
 			end
 		end
 	end
-	if not cur_part then
+	if not cur_anchor then
 		aim_target_player = nil
+		aim_target_part = nil
+		aim_target_mode = nil
 	end
 
-	local best_part = nil
 	local best_player = nil
 	local best_dist = math.huge
 	for _, player in ipairs(Players:GetPlayers()) do
 		if is_enemy(player) then
 			local char = player.Character
-			local part = char and char:FindFirstChild(Config.Aimbot.AimPart)
-			if part then
-				local screen, on_screen = cam:WorldToViewportPoint(part.Position)
+			local anchor = char and scan_aim_part(char)
+			if anchor then
+				local screen, on_screen = cam:WorldToViewportPoint(anchor.Position)
 				if on_screen then
 					local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
 					if dist <= Config.Aimbot.FOV and dist < best_dist then
-						if not Config.Aimbot.VisibleCheck or is_visible(part) then
-							best_part = part
+						if not Config.Aimbot.VisibleCheck or is_visible(anchor) then
 							best_player = player
 							best_dist = dist
 						end
@@ -1268,19 +1327,32 @@ local function pick_aim_target(cam, center)
 	end
 
 	-- histerese: segura o alvo atual a menos que outro esteja 30% mais centralizado
-	if cur_part then
-		if not best_part or best_player == aim_target_player or best_dist > cur_dist * 0.7 then
-			best_part = cur_part
+	if cur_anchor then
+		if not best_player or best_player == aim_target_player or best_dist > cur_dist * 0.7 then
 			best_player = aim_target_player
 		end
 	end
 
-	if not best_part then
+	if not best_player then
 		return nil
 	end
-	aim_target_player = best_player
+
+	local char = best_player.Character
+	if not char then
+		return nil
+	end
+
+	-- troca de alvo (ou de modo): sorteia/atualiza o ponto de mira
+	if best_player ~= aim_target_player or aim_target_mode ~= mode then
+		aim_target_player = best_player
+		aim_target_mode = mode
+		aim_target_part = lock_aim_part(char)
+	elseif not aim_target_part or not aim_target_part:IsDescendantOf(char) then
+		aim_target_part = lock_aim_part(char)
+	end
+
 	aim_target_time = now
-	return best_part
+	return aim_target_part
 end
 
 local function aim_frame()
@@ -1947,10 +2019,10 @@ local function create_menu()
 	}, 0)
 
 	local title_text = Instance.new("TextLabel")
-	title_text.Size = UDim2.new(1, -152, 1, 0)
+	title_text.Size = UDim2.new(1, -108, 1, 0)
 	title_text.Position = UDim2.new(0, 14, 0, 0)
 	title_text.BackgroundTransparency = 1
-	title_text.Text = "❄️ FROSTHUB ULTRA"
+	title_text.Text = "❄️ FROSTHUB ULTRA " .. Config.Version
 	title_text.TextColor3 = Color3.new(1, 1, 1)
 	title_text.Font = Enum.Font.GothamBold
 	title_text.TextSize = 17
@@ -2845,6 +2917,152 @@ local function create_menu()
 		return collect_row(row_frame)
 	end
 
+	local function create_mode_selector(parent, y, title, tbl, key, options)
+		local row_frame = Instance.new("Frame")
+		row_frame.Size = UDim2.new(1, -8, 0, 88)
+		row_frame.Position = UDim2.new(0, 4, 0, y)
+		row_frame.BackgroundColor3 = Config.UI.PanelColor
+		row_frame.BackgroundTransparency = 0.15
+		row_frame.BorderSizePixel = 0
+		row_frame.Parent = parent
+		add_corner(row_frame, 10)
+		local row_stroke = add_stroke(row_frame, Config.UI.BorderColor, 1, 0.9)
+
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(1, -24, 0, 16)
+		label.Position = UDim2.new(0, 12, 0, 6)
+		label.BackgroundTransparency = 1
+		label.Text = title
+		label.TextColor3 = Config.UI.TextColor
+		label.Font = Enum.Font.Gotham
+		label.TextSize = 12
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		label.Parent = row_frame
+
+		local bar = Instance.new("Frame")
+		bar.Size = UDim2.new(1, -24, 0, 26)
+		bar.Position = UDim2.new(0, 12, 0, 28)
+		bar.BackgroundTransparency = 1
+		bar.Parent = row_frame
+
+		local hint = Instance.new("TextLabel")
+		hint.Size = UDim2.new(1, -24, 0, 26)
+		hint.Position = UDim2.new(0, 12, 0, 58)
+		hint.BackgroundTransparency = 1
+		hint.RichText = true
+		hint.TextWrapped = true
+		hint.Text = ""
+		hint.TextColor3 = Config.UI.SubTextColor
+		hint.Font = Enum.Font.Code
+		hint.TextSize = 9
+		hint.TextXAlignment = Enum.TextXAlignment.Left
+		hint.TextYAlignment = Enum.TextYAlignment.Top
+		hint.Parent = row_frame
+
+		local buttons = {}
+
+		local function refresh()
+			local current = tbl[key]
+			for _, data in ipairs(buttons) do
+				local active = data.value == current
+				data.gradient.Enabled = active
+				TweenService:Create(data.button, TweenInfo.new(0.14), {
+					BackgroundColor3 = active and Color3.new(1, 1, 1) or Config.UI.ControlColor,
+					BackgroundTransparency = active and 0.05 or 0.35,
+				}):Play()
+				TweenService:Create(data.label, TweenInfo.new(0.14), {
+					TextColor3 = active and Config.UI.AccentTextColor or Config.UI.SubTextColor,
+				}):Play()
+				TweenService:Create(data.stroke, TweenInfo.new(0.14), {
+					Transparency = active and 0.4 or 0.88,
+				}):Play()
+			end
+			local active_option = nil
+			for _, option in ipairs(options) do
+				if option.value == current then
+					active_option = option
+					break
+				end
+			end
+			if active_option and active_option.hint then
+				hint.Text = active_option.hint
+				hint.TextColor3 = active_option.hint_color or Config.UI.SubTextColor
+			else
+				hint.Text = ""
+			end
+		end
+
+		local count = math.max(#options, 1)
+		local gap = 4
+		for index, option in ipairs(options) do
+			local button = Instance.new("TextButton")
+			button.Size = UDim2.new(1 / count, -(gap * (count - 1)) / count, 1, 0)
+			button.Position = UDim2.new((index - 1) / count, (gap * (index - 1)) / count, 0, 0)
+			button.BackgroundColor3 = Config.UI.ControlColor
+			button.BackgroundTransparency = 0.35
+			button.Text = ""
+			button.AutoButtonColor = false
+			button.Parent = bar
+			add_corner(button, 8)
+			local stroke = add_stroke(button, Config.UI.BorderColor, 1, 0.88)
+			local gradient = add_gradient(button, {
+				{ 0, Config.UI.AccentColor },
+				{ 1, Config.UI.Accent2Color },
+			}, 0)
+			gradient.Enabled = false
+
+			local text = Instance.new("TextLabel")
+			text.Size = UDim2.fromScale(1, 1)
+			text.BackgroundTransparency = 1
+			text.Text = option.label
+			text.TextColor3 = Config.UI.SubTextColor
+			text.Font = Enum.Font.GothamSemibold
+			text.TextSize = 9
+			text.TextXAlignment = Enum.TextXAlignment.Center
+			text.Parent = button
+
+			button.MouseButton1Click:Connect(function()
+				if tbl[key] == option.value then
+					return
+				end
+				play_click()
+				tbl[key] = option.value
+				refresh()
+				row_stroke.Transparency = 0.35
+				TweenService:Create(row_stroke, TweenInfo.new(0.4), { Transparency = 0.9 }):Play()
+			end)
+			button.MouseEnter:Connect(function()
+				if tbl[key] ~= option.value then
+					TweenService:Create(button, TweenInfo.new(0.16), {
+						BackgroundColor3 = Color3.fromRGB(14, 30, 52),
+						BackgroundTransparency = 0.12,
+					}):Play()
+					TweenService:Create(text, TweenInfo.new(0.16), { TextColor3 = Config.UI.TextColor }):Play()
+				end
+			end)
+			button.MouseLeave:Connect(function()
+				if tbl[key] ~= option.value then
+					TweenService:Create(button, TweenInfo.new(0.16), {
+						BackgroundColor3 = Config.UI.ControlColor,
+						BackgroundTransparency = 0.35,
+					}):Play()
+					TweenService:Create(text, TweenInfo.new(0.16), { TextColor3 = Config.UI.SubTextColor }):Play()
+				end
+			end)
+
+			table.insert(buttons, {
+				value = option.value,
+				button = button,
+				label = text,
+				stroke = stroke,
+				gradient = gradient,
+			})
+		end
+
+		refresh()
+		return collect_row(row_frame)
+	end
+
 	local function create_keybind_row(parent, y, bind)
 		local row_frame = Instance.new("Frame")
 		row_frame.Size = UDim2.new(1, -8, 0, 34)
@@ -2922,6 +3140,27 @@ local function create_menu()
 	y = y + 64
 	create_slider(aim_page, y, "🎯 Suavidade", Config.Aimbot, "Smoothness", 0, 1, 0.05, nil)
 	y = y + 64
+	create_mode_selector(aim_page, y, "🎯 Ponto de mira", Config.Aimbot, "TargetMode", {
+		{
+			value = "Head",
+			label = "CABEÇA",
+			hint = "❗ Aumente a Suavidade: cabeça é o ponto mais escancarado.",
+			hint_color = Config.UI.RoseColor,
+		},
+		{
+			value = "Torso",
+			label = "TORSO",
+			hint = "Peito/torso: menos óbvio que a cabeça.",
+			hint_color = Config.UI.SubTextColor,
+		},
+		{
+			value = "Random",
+			label = "ALEATÓRIO",
+			hint = "Sorteia torso, braço ou perna a cada alvo.",
+			hint_color = Config.UI.SubTextColor,
+		},
+	})
+	y = y + 94
 	create_toggle(aim_page, y, "⭕ Mostrar FOV", Config.Aimbot, "ShowFOV", nil, "AimbotFOV")
 	y = y + 40
 	create_toggle(aim_page, y, "👁️ Visivel Apenas", Config.Aimbot, "VisibleCheck", nil)
@@ -3046,11 +3285,12 @@ local function create_menu()
 	info_title.Size = UDim2.new(1, -16, 0, 30)
 	info_title.Position = UDim2.new(0, 8, 0, 6)
 	info_title.BackgroundTransparency = 1
-	info_title.Text = "❄️ FROSTHUB ULTRA"
+	info_title.Text = "❄️ FROSTHUB ULTRA " .. Config.Version
 	info_title.TextColor3 = Color3.new(1, 1, 1)
 	info_title.Font = Enum.Font.GothamBold
-	info_title.TextSize = 18
+	info_title.TextSize = 16
 	info_title.TextXAlignment = Enum.TextXAlignment.Left
+	info_title.TextTruncate = Enum.TextTruncate.AtEnd
 	info_title.Parent = info_page
 	add_gradient(info_title, {
 		{ 0, Color3.fromRGB(242, 251, 255) },
@@ -3343,7 +3583,7 @@ local function create_indicator()
 	title.Size = UDim2.new(1, -56, 0, 15)
 	title.Position = UDim2.new(0, 52, 0, 10)
 	title.BackgroundTransparency = 1
-	title.Text = "FROSTHUB"
+	title.Text = "FROSTHUB " .. Config.Version
 	title.TextColor3 = Config.UI.TextColor
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 11
@@ -3859,7 +4099,7 @@ local function show_notification()
 	title.Size = UDim2.new(1, -58, 0, 20)
 	title.Position = UDim2.new(0, 56, 0, 10)
 	title.BackgroundTransparency = 1
-	title.Text = "HUB PRONTO"
+	title.Text = "HUB PRONTO · " .. Config.Version
 	title.TextColor3 = Config.UI.TextColor
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 15
@@ -4081,7 +4321,7 @@ local function create_loading(build, reveal)
 	subtitle.Size = UDim2.new(1, 0, 0, 18)
 	subtitle.Position = UDim2.new(0, 0, 0, 132)
 	subtitle.BackgroundTransparency = 1
-	subtitle.Text = "U L T R A"
+	subtitle.Text = "U L T R A  ·  " .. Config.Version
 	subtitle.TextColor3 = Config.UI.AccentColor
 	subtitle.Font = Enum.Font.Code
 	subtitle.TextSize = 11
