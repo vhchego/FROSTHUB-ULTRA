@@ -47,7 +47,7 @@ end
 
 -- ====================== CONFIG ======================
 local Config = {
-	Version = "V2.9",
+	Version = "V3.0",
 	TeamCheck = true,
 	Aimbot = {
 		Enabled = false,
@@ -258,7 +258,9 @@ local KeyBinds = {
 local unload_flag = false
 local holding_aim = false
 local space_held = false
+local WALK_FALLBACK_SPEED = 16
 local default_walkspeed = nil
+local walk_speed_dirty = false
 local original_lighting = nil
 local fov_circle = nil
 
@@ -754,20 +756,80 @@ local function is_visible(target_part)
 	return hit == nil
 end
 
+local function walk_base_speed()
+	local base = default_walkspeed
+	if (not base or base <= 0) and input_lock.walk and input_lock.walk > 0 then
+		base = input_lock.walk
+	end
+	if not base or base <= 0 then
+		base = WALK_FALLBACK_SPEED
+	end
+	-- valor capturado enquanto o hub ja estava aplicando a velocidade alta
+	if base > 100 then
+		base = WALK_FALLBACK_SPEED
+	end
+	return base
+end
+
+local function restore_walk_speed()
+	if not (Config.Speed.WalkEnabled or walk_speed_dirty or default_walkspeed) then
+		return
+	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hum and hum.Parent) then
+		hum = input_lock.humanoid
+	end
+	if not (hum and hum.Parent) then
+		return
+	end
+	local base = walk_base_speed()
+	pcall(function()
+		hum.WalkSpeed = base
+	end)
+	walk_speed_dirty = false
+end
+
 -- ====================== MOVIMENTO ======================
 local function set_walk_enabled(state)
 	Config.Speed.WalkEnabled = state
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local locked = input_lock.locked
+
 	if state then
-		if hum and default_walkspeed == nil then
-			default_walkspeed = hum.WalkSpeed
+		if default_walkspeed == nil or default_walkspeed <= 0 then
+			local candidate = nil
+			if locked and input_lock.walk and input_lock.walk > 0 then
+				candidate = input_lock.walk
+			elseif hum and hum.WalkSpeed > 0 then
+				candidate = hum.WalkSpeed
+			end
+			if candidate and candidate > 0 and candidate <= 100 then
+				default_walkspeed = candidate
+			else
+				default_walkspeed = WALK_FALLBACK_SPEED
+			end
 		end
+		if locked then
+			-- o unlock devolve o valor salvo: com o hub ligado, devolve a velocidade do hub
+			if input_lock.walk ~= nil then
+				input_lock.walk = Config.Speed.WalkSpeed
+			end
+		elseif hum then
+			hum.WalkSpeed = Config.Speed.WalkSpeed
+		end
+		walk_speed_dirty = true
 	else
-		if hum and default_walkspeed ~= nil then
-			hum.WalkSpeed = default_walkspeed
+		local base = walk_base_speed()
+		if hum then
+			hum.WalkSpeed = base
+		end
+		if locked and input_lock.walk ~= nil then
+			input_lock.walk = base
 		end
 		default_walkspeed = nil
+		walk_speed_dirty = false
 	end
 	refresh_toggle("Walk")
 end
@@ -1740,8 +1802,17 @@ local function on_character_added(char)
 	if Config.Speed.WalkEnabled then
 		local hum = char:FindFirstChildOfClass("Humanoid")
 		if hum then
-			default_walkspeed = hum.WalkSpeed
+			if default_walkspeed == nil or default_walkspeed <= 0 then
+				local current = hum.WalkSpeed
+				if current > 0 and current <= 100 then
+					default_walkspeed = current
+				end
+			end
+			if not default_walkspeed or default_walkspeed <= 0 then
+				default_walkspeed = WALK_FALLBACK_SPEED
+			end
 			hum.WalkSpeed = Config.Speed.WalkSpeed
+			walk_speed_dirty = true
 		end
 	end
 	if Config.Fly.FlyEnabled then
@@ -4570,10 +4641,14 @@ local function main_heartbeat()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local locked = input_lock.locked
 	if hum and Config.Speed.WalkEnabled and not locked then
-		if default_walkspeed == nil then
-			default_walkspeed = hum.WalkSpeed
+		if default_walkspeed == nil or default_walkspeed <= 0 then
+			local current = hum.WalkSpeed
+			if current > 0 and current <= 100 then
+				default_walkspeed = current
+			end
 		end
 		hum.WalkSpeed = Config.Speed.WalkSpeed
+		walk_speed_dirty = true
 	end
 	if Config.Speed.JumpEnabled and space_held and not locked then
 		local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -4628,6 +4703,7 @@ unload = function()
 		RunService:UnbindFromRenderStep(AIM_BIND)
 	end)
 	unlock_game_input()
+	pcall(restore_walk_speed)
 	restore_cursor()
 	for _, conn in ipairs(runtime_conns) do
 		pcall(function()
