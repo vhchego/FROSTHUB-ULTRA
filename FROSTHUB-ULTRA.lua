@@ -16,8 +16,9 @@ local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 local CoreGui = game:GetService("CoreGui")
 local ContextActionService = game:GetService("ContextActionService")
-local ProximityPromptService = game:GetService("ProximityPromptService")
 local SoundService = game:GetService("SoundService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
 local Workspace = workspace
 
 local LocalPlayer = Players.LocalPlayer
@@ -39,7 +40,15 @@ click_sound.Parent = SoundService
 
 local function play_click(volume)
 	pcall(function()
-		click_sound.Volume = volume or CLICK_VOLUME
+		local cfg = nil
+		local getter = getgenv
+		if type(getter) == "function" then
+			cfg = getter().FrostHub
+		end
+		if cfg and cfg.UI.ClickMuted then
+			return
+		end
+		click_sound.Volume = volume or (cfg and cfg.UI.ClickVolume) or CLICK_VOLUME
 		click_sound.TimePosition = 0
 		click_sound:Play()
 	end)
@@ -47,7 +56,9 @@ end
 
 -- ====================== CONFIG ======================
 local Config = {
-	Version = "V3.0",
+	Version = "V3.1",
+	News = "config salva, fly novo, ESP box/tracer, radar com zoom e perfis",
+	UpdateUrl = "https://raw.githubusercontent.com/vhchego/FROSTHUB-ULTRA/main/FROSTHUB-ULTRA.lua",
 	TeamCheck = true,
 	Aimbot = {
 		Enabled = false,
@@ -59,12 +70,27 @@ local Config = {
 		FOVColor = Color3.fromRGB(155, 232, 255),
 		VisibleCheck = true,
 	},
-	Hitbox = { Enabled = false, ExpandFactor = 1.2 },
+	Hitbox = {
+		Enabled = false,
+		ExpandFactor = 1.2,
+		HoldOnly = false,
+		Parts = {
+			Head = true,
+			Torso = true,
+			Arms = false,
+			Legs = false,
+		},
+	},
 	ESP = {
 		Enabled = false,
 		ShowName = true,
 		ShowDistance = true,
 		ShowHealth = true,
+		ShowBox = false,
+		ShowTracer = false,
+		ShowSkeleton = false,
+		ShowHealthBar = true,
+		TeamColor = false,
 		TextColor = Color3.fromRGB(234, 244, 255),
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
@@ -78,9 +104,14 @@ local Config = {
 		JumpEnabled = false,
 		JumpForce = 200,
 	},
+	Movement = {
+		AntiRagdoll = false,
+		AntiFall = false,
+	},
 	Fly = {
 		FlyEnabled = false,
 		FlySpeed = 120,
+		VerticalSpeed = 80,
 		NoClipEnabled = false,
 	},
 	Visual = { FullBrightEnabled = false },
@@ -96,6 +127,12 @@ local Config = {
 		Enabled = false,
 		Range = 250,
 		FrostFilter = false,
+		RotateWithCamera = false,
+		ShowHeight = true,
+	},
+	Profile = {
+		Mode = "Off",
+		AutoByPlace = true,
 	},
 	HUD = {
 		Enabled = false,
@@ -135,6 +172,11 @@ local Config = {
 		WindowHeight = 520,
 		MinWidth = 380,
 		MinHeight = 460,
+		Scale = 1,
+		Opacity = 1,
+		ClickVolume = 0.7,
+		ClickMuted = false,
+		Theme = "Ice",
 	},
 }
 
@@ -149,6 +191,298 @@ do
 	end
 	env().FrostHub_Unload = nil
 end
+
+-- ====================== CONFIG PERSISTENCIA ======================
+local CONFIG_FILE = "FrostHubConfig.cfg"
+local CONFIG_SKIP_TOP = {
+	Version = true,
+	News = true,
+	UpdateUrl = true,
+	HUD = true,
+}
+
+local CONFIG_LIMITS = {
+	["Aimbot.FOV"] = { 20, 400 },
+	["Aimbot.Smoothness"] = { 0, 0.95 },
+	["Hitbox.ExpandFactor"] = { 1, 3 },
+	["ESP.TextSize"] = { 8, 24 },
+	["ESP.HighlightTransparency"] = { 0, 1 },
+	["Speed.WalkSpeed"] = { 1, 1000 },
+	["Speed.JumpForce"] = { 10, 1000 },
+	["Fly.FlySpeed"] = { 10, 400 },
+	["Fly.VerticalSpeed"] = { 10, 400 },
+	["FreeCam.Speed"] = { 10, 300 },
+	["FreeCam.Sensitivity"] = { 0.05, 2 },
+	["Radar.Range"] = { 80, 600 },
+	["UI.Scale"] = { 0.75, 1.5 },
+	["UI.Opacity"] = { 0.6, 1 },
+	["UI.ClickVolume"] = { 0, 1 },
+	["UI.WindowWidth"] = { 320, 2000 },
+	["UI.WindowHeight"] = { 360, 1600 },
+}
+
+local function read_file(name)
+	local read = env().readfile
+	if type(read) ~= "function" then
+		read = readfile
+	end
+	if type(read) ~= "function" then
+		return nil
+	end
+	local ok, content = pcall(read, name)
+	if ok and type(content) == "string" then
+		return content
+	end
+	return nil
+end
+
+local function write_file(name, content)
+	local write = env().writefile
+	if type(write) ~= "function" then
+		write = writefile
+	end
+	if type(write) ~= "function" then
+		return false
+	end
+	return pcall(write, name, content)
+end
+
+local function http_get(url)
+	local ok, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok and type(body) == "string" then
+		return body
+	end
+	return nil
+end
+
+local function encode_config_value(value)
+	local kind = typeof(value)
+	if kind == "boolean" then
+		return value and "1" or "0"
+	elseif kind == "number" then
+		if value ~= value or value == math.huge or value == -math.huge then
+			return nil
+		end
+		return string.format("%.6g", value)
+	elseif kind == "string" then
+		if string.find(value, "\n", 1, true) then
+			return nil
+		end
+		return value
+	elseif kind == "Color3" then
+		return string.format(
+			"rgb(%d,%d,%d)",
+			math.floor(value.R * 255 + 0.5),
+			math.floor(value.G * 255 + 0.5),
+			math.floor(value.B * 255 + 0.5)
+		)
+	elseif kind == "EnumItem" then
+		local name = string.match(tostring(value), "%.([%w_]+)$")
+		if name then
+			return "enum:" .. name
+		end
+	end
+	return nil
+end
+
+local function decode_config_value(raw, default)
+	local kind = typeof(default)
+	if kind == "boolean" then
+		if raw == "1" then
+			return true
+		elseif raw == "0" then
+			return false
+		end
+	elseif kind == "number" then
+		local number = tonumber(raw)
+		if number and number == number and number ~= math.huge and number ~= -math.huge then
+			return number
+		end
+	elseif kind == "string" then
+		return raw
+	elseif kind == "Color3" then
+		local r, g, b = string.match(raw, "^rgb%((%d+),(%d+),(%d+)%)$")
+		if r then
+			return Color3.fromRGB(tonumber(r), tonumber(g), tonumber(b))
+		end
+	elseif kind == "EnumItem" then
+		local name = string.match(raw, "^enum:([%w_]+)$")
+		if name then
+			local ok, item = pcall(function()
+				return default.EnumType[name]
+			end)
+			if ok and item then
+				return item
+			end
+		end
+	end
+	return nil
+end
+
+local function config_collect(out, tbl, prefix)
+	local keys = {}
+	for key in pairs(tbl) do
+		table.insert(keys, key)
+	end
+	table.sort(keys, function(a, b)
+		return tostring(a) < tostring(b)
+	end)
+	for _, key in ipairs(keys) do
+		local value = tbl[key]
+		local path = prefix .. tostring(key)
+		if type(value) == "table" then
+			if not CONFIG_SKIP_TOP[path] then
+				config_collect(out, value, path .. ".")
+			end
+		elseif path ~= "UI.MenuEnabled" then
+			local encoded = encode_config_value(value)
+			if encoded then
+				table.insert(out, path .. "=" .. encoded)
+			end
+		end
+	end
+end
+
+local function config_apply_line(line)
+	local path, raw = string.match(line, "^([%w_%.]+)=(.*)$")
+	if not path or raw == nil then
+		return
+	end
+	local parts = {}
+	for part in string.gmatch(path, "[^%.]+") do
+		table.insert(parts, part)
+	end
+	if #parts == 0 then
+		return
+	end
+	local node = Config
+	for index = 1, #parts - 1 do
+		local next_node = node[parts[index]]
+		if type(next_node) ~= "table" then
+			return
+		end
+		node = next_node
+	end
+	local key = parts[#parts]
+	local current = node[key]
+	if current == nil then
+		return
+	end
+	local value = decode_config_value(raw, current)
+	if value == nil then
+		return
+	end
+	local limits = CONFIG_LIMITS[path]
+	if limits and type(value) == "number" then
+		value = math.clamp(value, limits[1], limits[2])
+	end
+	if typeof(value) == typeof(current) then
+		node[key] = value
+	end
+end
+
+local function load_config()
+	local content = read_file(CONFIG_FILE)
+	if not content then
+		return false
+	end
+	for line in string.gmatch(content, "[^\r\n]+") do
+		config_apply_line(line)
+	end
+	if Config.Aimbot.TargetMode ~= "Head" and Config.Aimbot.TargetMode ~= "Torso" and Config.Aimbot.TargetMode ~= "Random" then
+		Config.Aimbot.TargetMode = "Head"
+	end
+	if Config.Profile.Mode ~= "Off" and Config.Profile.Mode ~= "Legit" and Config.Profile.Mode ~= "Rage" then
+		Config.Profile.Mode = "Off"
+	end
+	if Config.UI.Theme ~= "Ice" and Config.UI.Theme ~= "Violet" and Config.UI.Theme ~= "Rose" then
+		Config.UI.Theme = "Ice"
+	end
+	Config.UI.WindowWidth = math.max(Config.UI.WindowWidth, Config.UI.MinWidth)
+	Config.UI.WindowHeight = math.max(Config.UI.WindowHeight, Config.UI.MinHeight)
+	return true
+end
+
+local function save_config()
+	local lines = {}
+	config_collect(lines, Config, "")
+	write_file(CONFIG_FILE, table.concat(lines, "\n") .. "\n")
+end
+
+local config_save_token = 0
+local function mark_config_dirty()
+	config_save_token = config_save_token + 1
+	local token = config_save_token
+	task.delay(0.5, function()
+		if token == config_save_token then
+			save_config()
+		end
+	end)
+end
+
+load_config()
+
+-- ====================== PERFIS ======================
+local PROFILE_FILE = "FrostHubProfiles.cfg"
+
+local PROFILE_PRESETS = {
+	Legit = {
+		Aimbot = { Enabled = true, Smoothness = 0.7, FOV = 80, TargetMode = "Torso", ShowFOV = false, VisibleCheck = true },
+		ESP = { Enabled = false, ShowBox = false, ShowTracer = false },
+		Hitbox = { Enabled = false, HoldOnly = true },
+		Speed = { WalkEnabled = false, WalkSpeed = 24 },
+		Fly = { FlyEnabled = false, NoClipEnabled = false },
+		Radar = { Enabled = false },
+		Visual = { FullBrightEnabled = false },
+	},
+	Rage = {
+		Aimbot = { Enabled = true, Smoothness = 0, FOV = 220, TargetMode = "Head", ShowFOV = true, VisibleCheck = false },
+		ESP = { Enabled = true, ShowBox = true, ShowTracer = true },
+		Hitbox = { Enabled = true, HoldOnly = false, ExpandFactor = 1.4 },
+		Speed = { WalkEnabled = true, WalkSpeed = 80 },
+		Fly = { FlyEnabled = false, NoClipEnabled = false },
+		Radar = { Enabled = false },
+		Visual = { FullBrightEnabled = false },
+	},
+}
+
+local place_profiles = {}
+
+local function load_place_profiles()
+	place_profiles = {}
+	local content = read_file(PROFILE_FILE)
+	if not content then
+		return
+	end
+	for line in string.gmatch(content, "[^\r\n]+") do
+		local id, mode = string.match(line, "^(%d+)=(%a+)$")
+		if id and (mode == "Off" or mode == "Legit" or mode == "Rage") then
+			place_profiles[id] = mode
+		end
+	end
+end
+
+local function save_place_profiles()
+	local ids = {}
+	for id in pairs(place_profiles) do
+		table.insert(ids, id)
+	end
+	table.sort(ids)
+	local lines = {}
+	for _, id in ipairs(ids) do
+		table.insert(lines, id .. "=" .. place_profiles[id])
+	end
+	write_file(PROFILE_FILE, table.concat(lines, "\n") .. (#lines > 0 and "\n" or ""))
+end
+
+local function save_place_profile(mode)
+	place_profiles[tostring(game.PlaceId)] = mode
+	save_place_profiles()
+end
+
+load_place_profiles()
 
 -- ====================== HUD PERSISTENCIA ======================
 local HUD_FILE = "FrostHubHUD.cfg"
@@ -254,6 +588,32 @@ local KeyBinds = {
 	{ id = "FullBright", label = "Full Bright", key = "FullBrightKey" },
 }
 
+local DEFAULT_KEYS = {
+	MenuKey = Enum.KeyCode.F1,
+	AimbotKey = Enum.KeyCode.F2,
+	ESPKey = Enum.KeyCode.F3,
+	FreeCamKey = Enum.KeyCode.F4,
+	WalkKey = Enum.KeyCode.F5,
+	JumpKey = Enum.KeyCode.F6,
+	FlyKey = Enum.KeyCode.F7,
+	NoClipKey = Enum.KeyCode.F8,
+	FullBrightKey = Enum.KeyCode.F9,
+	RadarKey = Enum.KeyCode.F10,
+}
+
+local function sanitize_keybinds()
+	local used = {}
+	for _, bind in ipairs(KeyBinds) do
+		local key = Config.UI[bind.key]
+		if typeof(key) ~= "EnumItem" or key.EnumType ~= Enum.KeyCode or used[key.Name] then
+			Config.UI[bind.key] = DEFAULT_KEYS[bind.key]
+			key = Config.UI[bind.key]
+		end
+		used[key.Name] = true
+	end
+end
+sanitize_keybinds()
+
 -- ====================== ESTADO ======================
 local unload_flag = false
 local holding_aim = false
@@ -263,6 +623,9 @@ local default_walkspeed = nil
 local walk_speed_dirty = false
 local original_lighting = nil
 local fov_circle = nil
+local esp_clock = 0
+local loop_errors = 0
+local loop_notified = {}
 
 local esp_data = {}
 local hitbox_cache = {}
@@ -285,10 +648,16 @@ local ui = {
 	frame = nil,
 	conns = {},
 	toggle_visuals = {},
+	keybind_refresh = {},
 	rebinding = nil,
 	rebind_button = nil,
 	closing = false,
 	reopen_after_close = false,
+	canvas = nil,
+	canvas_scale = nil,
+	pill_hint = nil,
+	refresh_info = nil,
+	last_tab = "Aimbot",
 }
 
 -- ====================== STATS (regiao, ping, fps) ======================
@@ -432,6 +801,8 @@ end
 local open_menu
 local unload
 local set_hud_enabled
+local create_indicator
+local create_hud
 
 local CURSOR_BIND = "FrostHubCursor"
 local cursor_lock = false
@@ -663,6 +1034,127 @@ local function protect_gui(gui)
 	end
 end
 
+-- ====================== TOAST / AVISOS ======================
+local toast_state = { gui = nil, frame = nil, token = 0 }
+
+local function show_toast(text, color, duration)
+	if text == nil or text == "" then
+		return
+	end
+	local parent = get_ui_parent()
+	if not parent then
+		return
+	end
+	if not toast_state.gui or not toast_state.gui.Parent then
+		local screen = Instance.new("ScreenGui")
+		screen.Name = "FrostHubToast"
+		screen.ResetOnSpawn = false
+		screen.IgnoreGuiInset = true
+		screen.DisplayOrder = 10003
+		screen.Parent = parent
+		protect_gui(screen)
+		toast_state.gui = screen
+	end
+	toast_state.token = toast_state.token + 1
+	local token = toast_state.token
+	if toast_state.frame then
+		toast_state.frame:Destroy()
+	end
+	local frame = Instance.new("Frame")
+	frame.AnchorPoint = Vector2.new(0.5, 1)
+	frame.Position = UDim2.new(0.5, 0, 1, -26)
+	frame.Size = UDim2.new(0, 340, 0, 34)
+	frame.BackgroundColor3 = Config.UI.PanelColor
+	frame.BackgroundTransparency = 1
+	frame.BorderSizePixel = 0
+	frame.Parent = toast_state.gui
+	add_corner(frame, 10)
+	local stroke = add_stroke(frame, color or Config.UI.AccentColor, 1, 1)
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -20, 1, 0)
+	label.Position = UDim2.new(0, 10, 0, 0)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextColor3 = Config.UI.TextColor
+	label.TextTransparency = 1
+	label.TextTruncate = Enum.TextTruncate.AtEnd
+	label.Font = Enum.Font.Gotham
+	label.TextSize = 11
+	label.TextXAlignment = Enum.TextXAlignment.Center
+	label.Parent = frame
+	toast_state.frame = frame
+	TweenService:Create(frame, TweenInfo.new(0.16), { BackgroundTransparency = 0.06 }):Play()
+	TweenService:Create(stroke, TweenInfo.new(0.16), { Transparency = 0.35 }):Play()
+	TweenService:Create(label, TweenInfo.new(0.16), { TextTransparency = 0 }):Play()
+	task.delay(duration or 2.6, function()
+		if token ~= toast_state.token or not frame.Parent then
+			return
+		end
+		TweenService:Create(frame, TweenInfo.new(0.24), { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(stroke, TweenInfo.new(0.24), { Transparency = 1 }):Play()
+		TweenService:Create(label, TweenInfo.new(0.24), { TextTransparency = 1 }):Play()
+		task.delay(0.3, function()
+			if frame.Parent then
+				frame:Destroy()
+			end
+			if toast_state.frame == frame then
+				toast_state.frame = nil
+			end
+		end)
+	end)
+end
+
+local function guard_loop(name, fn)
+	local ok, err = pcall(fn)
+	if not ok then
+		loop_errors = loop_errors + 1
+		if not loop_notified[name] then
+			loop_notified[name] = true
+			show_toast("⚠ erro em " .. name .. ": " .. tostring(err), Config.UI.RoseColor, 4)
+		end
+	end
+	return ok
+end
+
+local THEME_PRESETS = {
+	Ice = {
+		accent = { 155, 232, 255 },
+		accent2 = { 94, 234, 212 },
+		blue = { 96, 165, 250 },
+		violet = { 167, 139, 250 },
+		rose = { 253, 164, 175 },
+	},
+	Violet = {
+		accent = { 167, 139, 250 },
+		accent2 = { 129, 140, 248 },
+		blue = { 96, 165, 250 },
+		violet = { 196, 181, 253 },
+		rose = { 244, 114, 182 },
+	},
+	Rose = {
+		accent = { 253, 164, 175 },
+		accent2 = { 244, 114, 182 },
+		blue = { 167, 139, 250 },
+		violet = { 196, 181, 253 },
+		rose = { 253, 164, 175 },
+	},
+}
+
+local function apply_theme(name)
+	local theme = THEME_PRESETS[name]
+	if not theme then
+		return
+	end
+	Config.UI.Theme = name
+	Config.UI.AccentColor = Color3.fromRGB(table.unpack(theme.accent))
+	Config.UI.Accent2Color = Color3.fromRGB(table.unpack(theme.accent2))
+	Config.UI.BlueColor = Color3.fromRGB(table.unpack(theme.blue))
+	Config.UI.VioletColor = Color3.fromRGB(table.unpack(theme.violet))
+	Config.UI.RoseColor = Color3.fromRGB(table.unpack(theme.rose))
+	Config.UI.BorderColor = Config.UI.AccentColor
+	Config.Aimbot.FOVColor = Config.UI.AccentColor
+end
+
 -- fade suave de qualquer arvore de GUI: transparencias atuais -> 100%
 local function fade_out_tree(root, duration, on_done)
 	local info = TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
@@ -840,22 +1332,72 @@ local function set_jump_enabled(state)
 end
 
 -- ====================== HITBOX ======================
-local HITBOX_PARTS = { "Head", "UpperTorso", "LowerTorso", "Torso" }
+local HITBOX_GROUPS = {
+	{ key = "Head", names = { "Head" } },
+	{ key = "Torso", names = { "UpperTorso", "LowerTorso", "Torso" } },
+	{
+		key = "Arms",
+		names = { "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "Left Arm", "Right Arm" },
+	},
+	{
+		key = "Legs",
+		names = { "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot", "Left Leg", "Right Leg" },
+	},
+}
+
+local function hitbox_should_expand()
+	if not Config.Hitbox.Enabled then
+		return false
+	end
+	if Config.Hitbox.HoldOnly and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+		return false
+	end
+	return true
+end
 
 local function expand_character(char)
+	if not char or not char.Parent then
+		return
+	end
 	local cache = hitbox_cache[char]
 	if not cache then
-		cache = {}
+		cache = { parts = {} }
 		hitbox_cache[char] = cache
 	end
-	for _, name in ipairs(HITBOX_PARTS) do
-		local part = char:FindFirstChild(name)
-		if part and part:IsA("BasePart") then
-			if not cache[part] then
-				cache[part] = part.Size
+	local expanded_any = false
+	for _, group in ipairs(HITBOX_GROUPS) do
+		if Config.Hitbox.Parts[group.key] then
+			for _, name in ipairs(group.names) do
+				local part = char:FindFirstChild(name)
+				if part and part:IsA("BasePart") then
+					if not cache.parts[part] then
+						cache.parts[part] = part.Size
+					end
+					part.Size = cache.parts[part] * Config.Hitbox.ExpandFactor
+					expanded_any = true
+				end
 			end
-			part.Size = cache[part] * Config.Hitbox.ExpandFactor
 		end
+	end
+	local head = char:FindFirstChild("Head")
+	if head and expanded_any and not cache.tag then
+		local billboard = Instance.new("BillboardGui")
+		billboard.Name = "FrostHubHitboxTag"
+		billboard.Size = UDim2.fromOffset(40, 16)
+		billboard.StudsOffset = Vector3.new(0, 2.3, 0)
+		billboard.AlwaysOnTop = true
+		billboard.Adornee = head
+		billboard.Parent = head
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.fromScale(1, 1)
+		label.BackgroundTransparency = 1
+		label.Text = "▣"
+		label.TextColor3 = Config.UI.AccentColor
+		label.TextStrokeTransparency = 0.35
+		label.Font = Enum.Font.GothamBold
+		label.TextSize = 12
+		label.Parent = billboard
+		cache.tag = billboard
 	end
 end
 
@@ -864,10 +1406,13 @@ local function restore_character(char)
 	if not cache then
 		return
 	end
-	for part, size in pairs(cache) do
+	for part, size in pairs(cache.parts or {}) do
 		if part.Parent then
 			part.Size = size
 		end
+	end
+	if cache.tag then
+		cache.tag:Destroy()
 	end
 	hitbox_cache[char] = nil
 end
@@ -878,9 +1423,7 @@ local function restore_all_hitboxes()
 		table.insert(chars, char)
 	end
 	for _, char in ipairs(chars) do
-		if char.Parent then
-			restore_character(char)
-		end
+		restore_character(char)
 	end
 	hitbox_cache = {}
 end
@@ -896,7 +1439,35 @@ local function cleanup_player_esp(player)
 	if data.billboard then
 		data.billboard:Destroy()
 	end
+	if data.health_bar then
+		data.health_bar:Destroy()
+	end
+	if data.box then
+		pcall(function()
+			data.box:Remove()
+		end)
+	end
+	if data.tracer then
+		pcall(function()
+			data.tracer:Remove()
+		end)
+	end
+	if data.skeleton then
+		for _, entry in ipairs(data.skeleton) do
+			pcall(function()
+				entry.line:Remove()
+			end)
+		end
+		data.skeleton = nil
+	end
 	esp_data[player] = nil
+end
+
+local function esp_color(player)
+	if Config.ESP.TeamColor and LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then
+		return Config.UI.Accent2Color
+	end
+	return Config.ESP.HighlightColor
 end
 
 local function set_esp_enabled(state)
@@ -918,6 +1489,9 @@ local function update_esp()
 	if not Config.ESP.Enabled then
 		return
 	end
+	local local_char = LocalPlayer.Character
+	local local_root = local_char and local_char:FindFirstChild("HumanoidRootPart")
+
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player == LocalPlayer or not is_enemy(player) then
 			if esp_data[player] then
@@ -929,7 +1503,8 @@ local function update_esp()
 		local char = player.Character
 		local head = char and char:FindFirstChild("Head")
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not head or not hum then
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not char or not head or not hum or not root then
 			if esp_data[player] then
 				cleanup_player_esp(player)
 			end
@@ -949,7 +1524,7 @@ local function update_esp()
 				highlight.Parent = char
 				data.highlight = highlight
 			end
-			data.highlight.FillColor = Config.ESP.HighlightColor
+			data.highlight.FillColor = esp_color(player)
 			data.highlight.FillTransparency = Config.ESP.HighlightTransparency
 			data.highlight.Enabled = true
 			if data.highlight.Parent ~= char then
@@ -995,13 +1570,8 @@ local function update_esp()
 				local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
 				table.insert(parts, math.floor(frac * 100) .. "%")
 			end
-			if Config.ESP.ShowDistance then
-				local local_char = LocalPlayer.Character
-				local local_root = local_char and local_char:FindFirstChild("HumanoidRootPart")
-				local root = char:FindFirstChild("HumanoidRootPart")
-				if local_root and root then
-					table.insert(parts, math.floor((root.Position - local_root.Position).Magnitude) .. "m")
-				end
+			if Config.ESP.ShowDistance and local_root then
+				table.insert(parts, math.floor((root.Position - local_root.Position).Magnitude) .. "m")
 			end
 			local text = table.concat(parts, " | ")
 			if label.Text ~= text then
@@ -1011,10 +1581,216 @@ local function update_esp()
 			label.TextColor3 = Config.ESP.TextColor
 			label.Font = Config.ESP.Font
 		end
+
+		if Config.ESP.ShowHealthBar then
+			if not data.health_bar or not data.health_bar.Parent then
+				local billboard = Instance.new("BillboardGui")
+				billboard.Name = "FrostHubHealthBar"
+				billboard.Size = UDim2.fromOffset(110, 5)
+				billboard.StudsOffset = Vector3.new(0, 1.02, 0)
+				billboard.AlwaysOnTop = true
+				billboard.Adornee = head
+				billboard.Parent = head
+				local bg = Instance.new("Frame")
+				bg.Size = UDim2.fromScale(1, 1)
+				bg.BackgroundColor3 = Color3.fromRGB(6, 12, 22)
+				bg.BackgroundTransparency = 0.25
+				bg.BorderSizePixel = 0
+				bg.Parent = billboard
+				add_corner(bg, 2)
+				local fill = Instance.new("Frame")
+				fill.Size = UDim2.fromScale(1, 1)
+				fill.BorderSizePixel = 0
+				fill.Parent = bg
+				add_corner(fill, 2)
+				data.health_bar = billboard
+				data.health_fill = fill
+			else
+				if data.health_bar.Adornee ~= head then
+					data.health_bar.Adornee = head
+				end
+				data.health_bar.Parent = head
+			end
+			if data.health_fill then
+				local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+				data.health_fill.Size = UDim2.fromScale(frac, 1)
+				data.health_fill.BackgroundColor3 = Color3.fromRGB(
+					math.floor(253 + (94 - 253) * frac),
+					math.floor(164 + (234 - 164) * frac),
+					math.floor(175 + (212 - 175) * frac)
+				)
+			end
+		elseif data.health_bar then
+			data.health_bar:Destroy()
+			data.health_bar = nil
+			data.health_fill = nil
+		end
+
+	end
+
+	-- limpa entradas de quem saiu, morreu ou nao e mais inimigo
+	local stale = nil
+	for player in pairs(esp_data) do
+		if player == LocalPlayer or not player.Parent or not is_enemy(player) then
+			stale = stale or {}
+			table.insert(stale, player)
+		end
+	end
+	if stale then
+		for _, player in ipairs(stale) do
+			cleanup_player_esp(player)
+		end
+	end
+end
+
+-- ====================== ESP DESENHO (por frame) ======================
+local SKELETON_BONES = {
+	{ "Head", "UpperTorso" },
+	{ "UpperTorso", "LowerTorso" },
+	{ "UpperTorso", "LeftUpperArm" },
+	{ "LeftUpperArm", "LeftLowerArm" },
+	{ "LeftLowerArm", "LeftHand" },
+	{ "UpperTorso", "RightUpperArm" },
+	{ "RightUpperArm", "RightLowerArm" },
+	{ "RightLowerArm", "RightHand" },
+	{ "LowerTorso", "LeftUpperLeg" },
+	{ "LeftUpperLeg", "LeftLowerLeg" },
+	{ "LeftLowerLeg", "LeftFoot" },
+	{ "LowerTorso", "RightUpperLeg" },
+	{ "RightUpperLeg", "RightLowerLeg" },
+	{ "RightLowerLeg", "RightFoot" },
+	{ "Torso", "Head" },
+	{ "Torso", "Left Arm" },
+	{ "Torso", "Right Arm" },
+	{ "Torso", "Left Leg" },
+	{ "Torso", "Right Leg" },
+}
+
+local function build_skeleton(data, char)
+	if data.skeleton then
+		for _, entry in ipairs(data.skeleton) do
+			pcall(function()
+				entry.line:Remove()
+			end)
+		end
+	end
+	data.skeleton = {}
+	data.skeleton_char = char
+	for _, bone in ipairs(SKELETON_BONES) do
+		local part_a = char:FindFirstChild(bone[1])
+		local part_b = char:FindFirstChild(bone[2])
+		if part_a and part_b and part_a:IsA("BasePart") and part_b:IsA("BasePart") then
+			local line = Drawing.new("Line")
+			line.Thickness = 1
+			line.Transparency = 0.15
+			line.Visible = false
+			table.insert(data.skeleton, { line = line, a = part_a, b = part_b })
+		end
+	end
+end
+
+local function update_esp_drawings()
+	if not (Config.ESP.Enabled and HAS_DRAWING) then
+		return
+	end
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	local viewport = cam.ViewportSize
+	for player, data in pairs(esp_data) do
+		local char = player.Character
+		local head = char and char:FindFirstChild("Head")
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not (char and head and root) then
+			if data.box then
+				data.box.Visible = false
+			end
+			if data.tracer then
+				data.tracer.Visible = false
+			end
+			if data.skeleton then
+				for _, entry in ipairs(data.skeleton) do
+					entry.line.Visible = false
+				end
+			end
+			continue
+		end
+		local color = esp_color(player)
+
+		if Config.ESP.ShowBox and cam then
+			local cf, size = char:GetBoundingBox()
+			local top = cf.Position + Vector3.new(0, size.Y / 2, 0)
+			local bottom = cf.Position - Vector3.new(0, size.Y / 2, 0)
+			local top_screen, top_on = cam:WorldToViewportPoint(top)
+			local bottom_screen, bottom_on = cam:WorldToViewportPoint(bottom)
+			if top_on and bottom_on then
+				local height = math.max(math.abs(bottom_screen.Y - top_screen.Y), 6)
+				local width = math.max(height * 0.58, 4)
+				if not data.box then
+					local box = Drawing.new("Square")
+					box.Thickness = 1
+					box.Filled = false
+					data.box = box
+				end
+				data.box.Size = Vector2.new(width, height)
+				data.box.Position = Vector2.new(top_screen.X - width / 2, top_screen.Y)
+				data.box.Color = color
+				data.box.Visible = true
+			elseif data.box then
+				data.box.Visible = false
+			end
+		elseif data.box then
+			data.box.Visible = false
+		end
+
+		if Config.ESP.ShowTracer then
+			local head_screen, head_on = cam:WorldToViewportPoint(head.Position)
+			if head_on then
+				if not data.tracer then
+					local tracer = Drawing.new("Line")
+					tracer.Thickness = 1
+					tracer.Transparency = 0.65
+					data.tracer = tracer
+				end
+				data.tracer.From = Vector2.new(viewport.X / 2, viewport.Y)
+				data.tracer.To = Vector2.new(head_screen.X, head_screen.Y)
+				data.tracer.Color = color
+				data.tracer.Visible = true
+			elseif data.tracer then
+				data.tracer.Visible = false
+			end
+		elseif data.tracer then
+			data.tracer.Visible = false
+		end
+
+		if Config.ESP.ShowSkeleton then
+			if data.skeleton_char ~= char or not data.skeleton then
+				build_skeleton(data, char)
+			end
+			for _, entry in ipairs(data.skeleton) do
+				local point_a, on_a = cam:WorldToViewportPoint(entry.a.Position)
+				local point_b, on_b = cam:WorldToViewportPoint(entry.b.Position)
+				if on_a and on_b then
+					entry.line.From = Vector2.new(point_a.X, point_a.Y)
+					entry.line.To = Vector2.new(point_b.X, point_b.Y)
+					entry.line.Color = color
+					entry.line.Visible = true
+				else
+					entry.line.Visible = false
+				end
+			end
+		elseif data.skeleton then
+			for _, entry in ipairs(data.skeleton) do
+				entry.line.Visible = false
+			end
+		end
 	end
 end
 
 -- ====================== FLY ======================
+local fly_attach = nil
+
 local function start_fly()
 	if fly_gyro then
 		return
@@ -1028,19 +1804,25 @@ local function start_fly()
 	if hum then
 		hum.PlatformStand = true
 	end
-	local gyro = Instance.new("BodyGyro")
-	gyro.MaxTorque = Vector3.new(400000, 400000, 400000)
-	gyro.P = 10000
-	gyro.D = 100
-	gyro.CFrame = root.CFrame
-	gyro.Parent = root
-	local vel = Instance.new("BodyVelocity")
-	vel.MaxForce = Vector3.new(400000, 400000, 400000)
-	vel.P = 10000
-	vel.Velocity = Vector3.zero
-	vel.Parent = root
-	fly_gyro = gyro
-	fly_vel = vel
+	local attach = Instance.new("Attachment")
+	attach.Name = "FrostHubFly"
+	attach.Parent = root
+	local align = Instance.new("AlignOrientation")
+	align.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	align.Attachment0 = attach
+	align.RigidityEnabled = false
+	align.Responsiveness = 80
+	align.MaxTorque = 100000
+	align.CFrame = root.CFrame
+	align.Parent = root
+	local linear = Instance.new("LinearVelocity")
+	linear.Attachment0 = attach
+	linear.MaxForce = 100000
+	linear.VectorVelocity = Vector3.zero
+	linear.Parent = root
+	fly_attach = attach
+	fly_gyro = align
+	fly_vel = linear
 end
 
 local function stop_fly()
@@ -1052,9 +1834,13 @@ local function stop_fly()
 		fly_vel:Destroy()
 		fly_vel = nil
 	end
+	if fly_attach then
+		fly_attach:Destroy()
+		fly_attach = nil
+	end
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
+	if hum and not hum.Sit then
 		hum.PlatformStand = false
 	end
 end
@@ -1081,39 +1867,61 @@ local function update_fly()
 	if not root then
 		return
 	end
-	if not fly_gyro or fly_gyro.Parent ~= root then
+	if not fly_gyro or not fly_vel or not fly_attach or fly_gyro.Parent ~= root then
 		stop_fly()
 		start_fly()
 		return
 	end
 	local cam = workspace.CurrentCamera
-	if not cam or not fly_vel then
+	if not cam then
 		return
 	end
 	fly_gyro.CFrame = cam.CFrame
+
+	local look = cam.CFrame.LookVector
+	local flat_look = Vector3.new(look.X, 0, look.Z)
+	if flat_look.Magnitude < 0.01 then
+		flat_look = Vector3.new(0, 0, -1)
+	end
+	flat_look = flat_look.Unit
+	local right = cam.CFrame.RightVector
+	local flat_right = Vector3.new(right.X, 0, right.Z)
+	if flat_right.Magnitude < 0.01 then
+		flat_right = Vector3.new(1, 0, 0)
+	end
+	flat_right = flat_right.Unit
+
 	local dir = Vector3.zero
 	if UserInputService:IsKeyDown(Enum.KeyCode.W) then
-		dir += cam.CFrame.LookVector
+		dir += flat_look
 	end
 	if UserInputService:IsKeyDown(Enum.KeyCode.S) then
-		dir -= cam.CFrame.LookVector
+		dir -= flat_look
 	end
 	if UserInputService:IsKeyDown(Enum.KeyCode.A) then
-		dir -= cam.CFrame.RightVector
+		dir -= flat_right
 	end
 	if UserInputService:IsKeyDown(Enum.KeyCode.D) then
-		dir += cam.CFrame.RightVector
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-		dir += Vector3.new(0, 1, 0)
-	end
-	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-		dir -= Vector3.new(0, 1, 0)
+		dir += flat_right
 	end
 	if dir.Magnitude > 0 then
-		dir = dir.Unit
+		dir = dir.Unit * Config.Fly.FlySpeed
 	end
-	fly_vel.Velocity = dir * Config.Fly.FlySpeed
+
+	local vertical = 0
+	if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+		vertical += Config.Fly.VerticalSpeed
+	end
+	if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+		vertical -= Config.Fly.VerticalSpeed
+	end
+	if input_lock.locked then
+		-- menu aberto: para de voar sem despencar
+		dir = Vector3.zero
+		vertical = 0
+	end
+
+	fly_vel.VectorVelocity = Vector3.new(dir.X, vertical, dir.Z)
 end
 
 -- ====================== NOCLIP ======================
@@ -1339,9 +2147,15 @@ local function lock_aim_part(char)
 	return first_body_part(char, { "Head", "HumanoidRootPart" })
 end
 
+local function aim_fov_radius(cam)
+	local height = cam and cam.ViewportSize.Y or 1080
+	return math.max(Config.Aimbot.FOV * (height / 1080), 8)
+end
+
 local function pick_aim_target(cam, center)
 	local now = os.clock()
 	local mode = Config.Aimbot.TargetMode
+	local fov = aim_fov_radius(cam)
 
 	local cur_anchor = nil
 	local cur_dist = math.huge
@@ -1352,7 +2166,7 @@ local function pick_aim_target(cam, center)
 			local screen, on_screen = cam:WorldToViewportPoint(anchor.Position)
 			if on_screen then
 				local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-				if dist <= Config.Aimbot.FOV * 1.35 then
+				if dist <= fov * 1.35 then
 					if not Config.Aimbot.VisibleCheck or is_visible(anchor) then
 						cur_anchor = anchor
 						cur_dist = dist
@@ -1377,7 +2191,7 @@ local function pick_aim_target(cam, center)
 				local screen, on_screen = cam:WorldToViewportPoint(anchor.Position)
 				if on_screen then
 					local dist = (Vector2.new(screen.X, screen.Y) - center).Magnitude
-					if dist <= Config.Aimbot.FOV and dist < best_dist then
+					if dist <= fov and dist < best_dist then
 						if not Config.Aimbot.VisibleCheck or is_visible(anchor) then
 							best_player = player
 							best_dist = dist
@@ -1417,7 +2231,7 @@ local function pick_aim_target(cam, center)
 	return aim_target_part
 end
 
-local function aim_frame()
+local function aim_frame(dt)
 	if unload_flag then
 		return
 	end
@@ -1441,12 +2255,22 @@ local function aim_frame()
 		return
 	end
 	local goal = CFrame.lookAt(cam.CFrame.Position, aim_point)
-	local alpha = 1 - math.clamp(Config.Aimbot.Smoothness, 0, 0.95)
-	if alpha >= 0.999 then
+	local smooth = math.clamp(Config.Aimbot.Smoothness, 0, 0.95)
+	if smooth <= 0.01 then
 		cam.CFrame = goal
-	else
-		cam.CFrame = cam.CFrame:Lerp(goal, alpha)
+		return
 	end
+	-- suavidade por tempo: mesmo ajuste em 60, 144 ou 240 fps
+	local step = dt or 0.016
+	local rate = math.max(0.6, 26 * (1 - smooth) * (1 - smooth))
+	local alpha = 1 - math.exp(-step * rate)
+	-- teto de giro (graus/segundo) para nao dar flick de 180
+	local max_step = math.rad(40 + (1 - smooth) * 720) * step
+	local angle = math.acos(math.clamp(cam.CFrame.LookVector:Dot(goal.LookVector), -1, 1))
+	if angle > max_step and angle > 0.0001 then
+		alpha = math.clamp(math.max(alpha, max_step / angle), 0, 1)
+	end
+	cam.CFrame = cam.CFrame:Lerp(goal, alpha)
 end
 
 local function update_fov_ring()
@@ -1468,7 +2292,7 @@ local function update_fov_ring()
 			return
 		end
 		fov_circle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-		fov_circle.Radius = Config.Aimbot.FOV
+		fov_circle.Radius = aim_fov_radius(cam)
 		fov_circle.Color = Config.Aimbot.FOVColor
 		fov_circle.Visible = true
 	elseif fov_circle then
@@ -1650,15 +2474,23 @@ local function radar_update()
 	local scale = half / range
 	local origin = root.Position
 
+	local look = cam.CFrame.LookVector
+	local fwd = Vector3.new(look.X, 0, look.Z)
+	if fwd.Magnitude < 0.01 then
+		fwd = Vector3.new(0, 0, -1)
+	end
+	fwd = fwd.Unit
+	local right = fwd:Cross(Vector3.new(0, 1, 0))
+	local rotate = Config.Radar.RotateWithCamera
+
 	if radar.dir_line then
-		local fwd = cam.CFrame.LookVector * Vector3.new(1, 0, 1)
-		if fwd.Magnitude > 0.01 then
-			fwd = fwd.Unit
-		else
-			fwd = Vector3.new(0, 0, -1)
-		end
 		radar.dir_line.From = radar.center
-		radar.dir_line.To = Vector2.new(cx + fwd.X * half, cy - fwd.Z * half)
+		if rotate then
+			radar.dir_line.To = Vector2.new(cx, cy - half)
+		else
+			-- norte fixo: -Z do mundo aponta pra cima
+			radar.dir_line.To = Vector2.new(cx + fwd.X * half, cy + fwd.Z * half)
+		end
 	end
 
 	local seen = {}
@@ -1682,8 +2514,17 @@ local function radar_update()
 		if dist > range then
 			continue
 		end
-		local px = cx + rel.X * scale
-		local py = cy - rel.Z * scale
+		local sx, sy
+		if rotate then
+			sx = rel.X * right.X + rel.Z * right.Z
+			sy = rel.X * fwd.X + rel.Z * fwd.Z
+		else
+			-- norte fixo: leste a direita, norte pra cima
+			sx = rel.X
+			sy = -rel.Z
+		end
+		local px = cx + sx * scale
+		local py = cy - sy * scale
 		if math.abs(px - cx) > half or math.abs(py - cy) > half then
 			continue
 		end
@@ -1712,7 +2553,16 @@ local function radar_update()
 			radar.labels[player] = label
 		end
 		local hp = math.floor(math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1) * 100)
-		label.Text = string.format("%s | %d%% | %dm", player.Name, hp, math.floor(dist))
+		local height_note = ""
+		if Config.Radar.ShowHeight then
+			local dy = math.floor(part.Position.Y - origin.Y)
+			if dy >= 6 then
+				height_note = " ↑" .. math.abs(dy)
+			elseif dy <= -6 then
+				height_note = " ↓" .. math.abs(dy)
+			end
+		end
+		label.Text = string.format("%s | %d%% | %dm%s", player.Name, hp, math.floor(dist), height_note)
 		label.Color = color
 		label.Position = Vector2.new(px, py - 15)
 		label.Visible = true
@@ -1761,6 +2611,130 @@ local function radar_stop()
 	end
 	radar_clear()
 	refresh_toggle("Radar")
+end
+
+-- ====================== APLICAR ESTADO / PERFIL ======================
+local function apply_runtime_flags()
+	if Config.ESP.Enabled then
+		set_esp_enabled(true)
+	else
+		set_esp_enabled(false)
+	end
+	if Config.Speed.WalkEnabled then
+		set_walk_enabled(true)
+	else
+		restore_walk_speed()
+	end
+	set_jump_enabled(Config.Speed.JumpEnabled)
+	if Config.Fly.FlyEnabled then
+		set_fly_enabled(true)
+	elseif fly_gyro then
+		set_fly_enabled(false)
+	end
+	if Config.Fly.NoClipEnabled then
+		set_noclip_enabled(true)
+	else
+		set_noclip_enabled(false)
+	end
+	set_fullbright_enabled(Config.Visual.FullBrightEnabled)
+	if Config.Radar.Enabled then
+		radar_start()
+	else
+		radar_stop()
+	end
+	if not Config.Hitbox.Enabled then
+		restore_all_hitboxes()
+	end
+	refresh_toggle("Aimbot")
+	refresh_toggle("AimbotFOV")
+	refresh_toggle("ESP")
+	refresh_toggle("Walk")
+	refresh_toggle("Jump")
+	refresh_toggle("Fly")
+	refresh_toggle("NoClip")
+	refresh_toggle("FullBright")
+	refresh_toggle("Radar")
+	refresh_toggle("RadarFilter")
+	refresh_toggle("HUD")
+	if ui.refresh_info then
+		ui.refresh_info()
+	end
+end
+
+local function apply_profile(mode)
+	Config.Profile.Mode = mode
+	local preset = PROFILE_PRESETS[mode]
+	if preset then
+		for section, values in pairs(preset) do
+			local target = Config[section]
+			if type(target) == "table" then
+				for key, value in pairs(values) do
+					target[key] = value
+				end
+			end
+		end
+	end
+	if Config.Profile.AutoByPlace then
+		save_place_profile(mode)
+	end
+	apply_runtime_flags()
+	mark_config_dirty()
+end
+
+local function profile_for_place()
+	if not Config.Profile.AutoByPlace then
+		return nil
+	end
+	return place_profiles[tostring(game.PlaceId)]
+end
+
+local function apply_loaded_state()
+	if Config.ESP.Enabled then
+		set_esp_enabled(true)
+	end
+	if Config.Speed.WalkEnabled then
+		set_walk_enabled(true)
+	else
+		restore_walk_speed()
+	end
+	if Config.Speed.JumpEnabled then
+		set_jump_enabled(true)
+	end
+	if Config.Fly.FlyEnabled then
+		set_fly_enabled(true)
+	end
+	if Config.Fly.NoClipEnabled then
+		set_noclip_enabled(true)
+	end
+	if Config.Visual.FullBrightEnabled then
+		set_fullbright_enabled(true)
+	end
+	if Config.Radar.Enabled then
+		radar_start()
+	end
+end
+
+local function version_number(text)
+	local major, minor = string.match(text or "", "V(%d+)%.(%d+)")
+	if not major then
+		return nil
+	end
+	return tonumber(major) * 100 + tonumber(minor)
+end
+
+local function check_update()
+	task.wait(2)
+	local body = http_get(Config.UpdateUrl)
+	if not body then
+		return
+	end
+	local remote = string.match(body, 'Version%s*=%s*"([^"]+)"')
+	if not remote then
+		return
+	end
+	if (version_number(remote) or 0) > (version_number(Config.Version) or 0) then
+		show_toast("⬆ " .. remote .. " disponível no repo", Config.UI.Accent2Color, 6)
+	end
 end
 -- ====================== CICLO DE VIDA ======================
 local function hook_player(player)
@@ -1873,12 +2847,17 @@ local function ui_cleanup()
 	end
 	ui.frame = nil
 	ui.toggle_visuals = {}
+	ui.keybind_refresh = {}
 	ui.rebinding = nil
 	ui.rebind_button = nil
 	ui.play_intro = nil
 	ui.close_menu = nil
 	ui.closing = false
 	ui.reopen_after_close = false
+	ui.canvas = nil
+	ui.canvas_scale = nil
+	ui.refresh_info = nil
+	ui.tooltip = nil
 end
 
 local function create_menu()
@@ -1918,12 +2897,20 @@ local function create_menu()
 	canvas.Size = UDim2.fromScale(1, 1)
 	canvas.BackgroundTransparency = 1
 	canvas.BorderSizePixel = 0
+	canvas.GroupTransparency = 1 - math.clamp(Config.UI.Opacity, 0, 1)
 	canvas.Parent = screen
+	ui.canvas = canvas
+
+	local canvas_scale = Instance.new("UIScale")
+	canvas_scale.Scale = math.clamp(Config.UI.Scale, 0.75, 1.5)
+	canvas_scale.Parent = canvas
+	ui.canvas_scale = canvas_scale
 
 	local frame = Instance.new("Frame")
 	frame.Name = "Main"
 	frame.Size = UDim2.new(0, Config.UI.WindowWidth, 0, Config.UI.WindowHeight)
-	frame.Position = UDim2.new(0.5, -Config.UI.WindowWidth / 2, 0.5, -Config.UI.WindowHeight / 2)
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
 	frame.BackgroundColor3 = Config.UI.BackgroundColor
 	frame.BorderSizePixel = 0
 	frame.ClipsDescendants = true
@@ -1980,7 +2967,7 @@ local function create_menu()
 			end
 			if screen and screen.Parent then
 				screen.Enabled = false
-				canvas.GroupTransparency = 0
+				canvas.GroupTransparency = 1 - math.clamp(Config.UI.Opacity, 0, 1)
 				frame.Position = rest_position
 				window_scale.Scale = 1
 			end
@@ -2229,14 +3216,16 @@ local function create_menu()
 	local drag_origin = nil
 	local function clamp_frame_on_screen()
 		local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+		local scale = math.clamp(Config.UI.Scale, 0.75, 1.5)
+		local size = Vector2.new(Config.UI.WindowWidth, Config.UI.WindowHeight) * scale
 		local abs = frame.AbsolutePosition
-		local size = frame.AbsoluteSize
-		local max_x = math.max(0, view.X - size.X)
-		local max_y = math.max(0, view.Y - size.Y)
-		local target_x = math.clamp(abs.X, 0, max_x)
-		local target_y = math.clamp(abs.Y, 0, max_y)
-		if target_x ~= abs.X or target_y ~= abs.Y then
-			frame.Position = frame.Position + UDim2.fromOffset(target_x - abs.X, target_y - abs.Y)
+		local center = Vector2.new(abs.X + frame.AbsoluteSize.X / 2, abs.Y + frame.AbsoluteSize.Y / 2)
+		local min_x = size.X / 2 + 2
+		local min_y = size.Y / 2 + 2
+		local target_x = math.clamp(center.X, min_x, math.max(min_x, view.X - size.X / 2 - 2))
+		local target_y = math.clamp(center.Y, min_y, math.max(min_y, view.Y - size.Y / 2 - 2))
+		if target_x ~= center.X or target_y ~= center.Y then
+			frame.Position = frame.Position + UDim2.fromOffset((target_x - center.X) / scale, (target_y - center.Y) / scale)
 		end
 	end
 	ui_track(title.InputBegan:Connect(function(input)
@@ -2247,7 +3236,8 @@ local function create_menu()
 	end))
 	ui_track(UserInputService.InputChanged:Connect(function(input)
 		if drag_start and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - drag_start
+			local scale = math.clamp(Config.UI.Scale, 0.75, 1.5)
+			local delta = (input.Position - drag_start) / scale
 			frame.Position = UDim2.new(
 				drag_origin.X.Scale,
 				drag_origin.X.Offset + delta.X,
@@ -2628,11 +3618,16 @@ local function create_menu()
 		return max_bottom + 12
 	end
 
-	local tab_names = { "Aimbot", "ESP", "Speed", "Fly", "Visual", "Radar", "Teclas", "Info" }
-	local tab_icons = { "🎯", "👁️", "⚡", "🕊️", "☀️", "🗺️", "⌨️", "❄️" }
+	local tab_names = { "Aimbot", "ESP", "Speed", "Fly", "Visual", "Radar", "Servidor", "Teclas", "Info" }
+	local tab_icons = { "🎯", "👁️", "⚡", "🕊️", "☀️", "🗺️", "🌐", "⌨️", "❄️" }
 	local pages = {}
 	local tab_buttons = {}
-	local current_tab = "Aimbot"
+	local current_tab = pages[ui.last_tab] and ui.last_tab or "Aimbot"
+	for _, name in ipairs(tab_names) do
+		if name == ui.last_tab then
+			current_tab = name
+		end
+	end
 
 	for index, name in ipairs(tab_names) do
 		local holder = Instance.new("TextButton")
@@ -2720,6 +3715,7 @@ local function create_menu()
 			end
 			play_click()
 			current_tab = name
+			ui.last_tab = name
 			for other, data in pairs(tab_buttons) do
 				data.apply(other == name)
 			end
@@ -2747,7 +3743,7 @@ local function create_menu()
 		end
 	end
 
-	local function create_chip(parent, text)
+	local function create_chip(parent, text, y)
 		local chip = Instance.new("TextLabel")
 		chip.RichText = true
 		chip.Text = "<font color=\"#5eead4\">•</font> " .. text
@@ -2759,7 +3755,7 @@ local function create_menu()
 		chip.BorderSizePixel = 0
 		chip.AutomaticSize = Enum.AutomaticSize.X
 		chip.Size = UDim2.new(0, 0, 0, 22)
-		chip.Position = UDim2.new(0, 4, 0, 4)
+		chip.Position = UDim2.new(0, 4, 0, y or 4)
 		chip.TextXAlignment = Enum.TextXAlignment.Left
 		chip.Parent = parent
 		add_corner(chip, 11)
@@ -2843,6 +3839,7 @@ local function create_menu()
 			if callback then
 				callback(tbl[key])
 			end
+			mark_config_dirty()
 		end)
 		overlay.MouseEnter:Connect(function()
 			TweenService:Create(row_frame, TweenInfo.new(0.18), {
@@ -2887,11 +3884,21 @@ local function create_menu()
 		label.TextXAlignment = Enum.TextXAlignment.Left
 		label.Parent = row_frame
 
+		local function format_value(value)
+			if value ~= math.floor(value) then
+				if max - min <= 2 then
+					return string.format("%.2f", value)
+				end
+				return string.format("%.1f", value)
+			end
+			return tostring(math.floor(value))
+		end
+
 		local value_label = Instance.new("TextLabel")
 		value_label.Size = UDim2.new(0, 86, 0, 18)
 		value_label.Position = UDim2.new(1, -98, 0, 6)
 		value_label.BackgroundTransparency = 1
-		value_label.Text = tostring(tbl[key])
+		value_label.Text = format_value(tbl[key])
 		value_label.TextColor3 = Config.UI.AccentColor
 		value_label.Font = Enum.Font.Code
 		value_label.TextSize = 11
@@ -2930,7 +3937,7 @@ local function create_menu()
 			local ratio = math.clamp((value - min) / (max - min), 0, 1)
 			fill.Size = UDim2.new(ratio, 0, 1, 0)
 			knob.Position = UDim2.new(ratio, -7, 0.5, -7)
-			value_label.Text = tostring(value)
+			value_label.Text = format_value(value)
 		end
 		set_visual(tbl[key])
 
@@ -2944,6 +3951,7 @@ local function create_menu()
 			if callback then
 				callback(value)
 			end
+			mark_config_dirty()
 		end
 
 		local hit = Instance.new("TextButton")
@@ -2988,7 +3996,7 @@ local function create_menu()
 		return collect_row(row_frame)
 	end
 
-	local function create_mode_selector(parent, y, title, tbl, key, options)
+	local function create_mode_selector(parent, y, title, tbl, key, options, callback)
 		local row_frame = Instance.new("Frame")
 		row_frame.Size = UDim2.new(1, -8, 0, 88)
 		row_frame.Position = UDim2.new(0, 4, 0, y)
@@ -3101,6 +4109,10 @@ local function create_menu()
 				refresh()
 				row_stroke.Transparency = 0.35
 				TweenService:Create(row_stroke, TweenInfo.new(0.4), { Transparency = 0.9 }):Play()
+				if callback then
+					callback(option.value)
+				end
+				mark_config_dirty()
 			end)
 			button.MouseEnter:Connect(function()
 				if tbl[key] ~= option.value then
@@ -3168,6 +4180,9 @@ local function create_menu()
 		key_button.Parent = row_frame
 		add_corner(key_button, 7)
 		add_stroke(key_button, Config.UI.BorderColor, 1, 0.85)
+		ui.keybind_refresh[bind.key] = function()
+			key_button.Text = Config.UI[bind.key].Name
+		end
 		key_button.MouseButton1Click:Connect(function()
 			if ui.rebinding then
 				return
@@ -3199,154 +4214,492 @@ local function create_menu()
 		return collect_row(row_frame)
 	end
 
+	local tooltip = Instance.new("TextLabel")
+	tooltip.Size = UDim2.new(1, -178, 0, 14)
+	tooltip.Position = UDim2.new(0, 158, 1, -32)
+	tooltip.BackgroundTransparency = 1
+	tooltip.Text = ""
+	tooltip.TextColor3 = Config.UI.SubTextColor
+	tooltip.TextTransparency = 1
+	tooltip.Font = Enum.Font.Code
+	tooltip.TextSize = 9
+	tooltip.TextXAlignment = Enum.TextXAlignment.Left
+	tooltip.TextTruncate = Enum.TextTruncate.AtEnd
+	tooltip.Parent = frame
+	ui.tooltip = tooltip
+
+	local tooltip_token = 0
+	local function show_tip(text)
+		tooltip_token = tooltip_token + 1
+		tooltip.Text = text
+		tooltip.TextTransparency = 0
+	end
+	local function hide_tip()
+		tooltip_token = tooltip_token + 1
+		local token = tooltip_token
+		task.delay(0.15, function()
+			if token == tooltip_token and tooltip.Parent then
+				tooltip.TextTransparency = 0.55
+			end
+		end)
+	end
+	local function attach_tip(row, text)
+		if not text or not row then
+			return
+		end
+		row.MouseEnter:Connect(function()
+			show_tip(text)
+		end)
+		row.MouseLeave:Connect(hide_tip)
+		for _, obj in ipairs(row:GetDescendants()) do
+			if obj:IsA("GuiButton") then
+				obj.MouseEnter:Connect(function()
+					show_tip(text)
+				end)
+				obj.MouseLeave:Connect(hide_tip)
+			end
+		end
+	end
+
+	local function create_action_row(parent, y, text, callback, opts)
+		opts = opts or {}
+		local row_frame = Instance.new("Frame")
+		row_frame.Size = UDim2.new(1, -8, 0, 34)
+		row_frame.Position = UDim2.new(0, 4, 0, y)
+		row_frame.BackgroundColor3 = Config.UI.PanelColor
+		row_frame.BackgroundTransparency = 0.15
+		row_frame.BorderSizePixel = 0
+		row_frame.Parent = parent
+		add_corner(row_frame, 10)
+		local row_stroke = add_stroke(row_frame, Config.UI.BorderColor, 1, 0.9)
+
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(1, -40, 1, 0)
+		label.Position = UDim2.new(0, 12, 0, 0)
+		label.BackgroundTransparency = 1
+		label.Text = text
+		label.TextColor3 = opts.danger and Config.UI.RoseColor or Config.UI.TextColor
+		label.Font = Enum.Font.Gotham
+		label.TextSize = 12
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		label.TextTruncate = Enum.TextTruncate.AtEnd
+		label.Parent = row_frame
+
+		local arrow = Instance.new("TextLabel")
+		arrow.Size = UDim2.fromOffset(20, 20)
+		arrow.Position = UDim2.new(1, -28, 0.5, -10)
+		arrow.BackgroundTransparency = 1
+		arrow.Text = "›"
+		arrow.TextColor3 = Config.UI.SubTextColor
+		arrow.Font = Enum.Font.GothamBold
+		arrow.TextSize = 16
+		arrow.Parent = row_frame
+
+		local hit = Instance.new("TextButton")
+		hit.Size = UDim2.new(1, 0, 1, 0)
+		hit.BackgroundTransparency = 1
+		hit.Text = ""
+		hit.AutoButtonColor = false
+		hit.Parent = row_frame
+
+		local armed = false
+		local arm_token = 0
+		hit.MouseButton1Click:Connect(function()
+			play_click()
+			if opts.confirm and not armed then
+				armed = true
+				arm_token = arm_token + 1
+				local token = arm_token
+				label.Text = "confirmar?"
+				label.TextColor3 = Color3.new(1, 1, 1)
+				row_stroke.Color = Config.UI.RoseColor
+				row_stroke.Transparency = 0.15
+				task.delay(3, function()
+					if token ~= arm_token or not row_frame.Parent then
+						return
+					end
+					armed = false
+					label.Text = text
+					label.TextColor3 = opts.danger and Config.UI.RoseColor or Config.UI.TextColor
+					row_stroke.Color = Config.UI.BorderColor
+					row_stroke.Transparency = 0.9
+				end)
+				return
+			end
+			armed = false
+			if callback then
+				callback()
+			end
+		end)
+		hit.MouseEnter:Connect(function()
+			TweenService:Create(row_frame, TweenInfo.new(0.18), {
+				BackgroundTransparency = 0.05,
+			}):Play()
+			TweenService:Create(row_stroke, TweenInfo.new(0.18), { Transparency = 0.7 }):Play()
+			TweenService:Create(arrow, TweenInfo.new(0.18), { TextColor3 = Config.UI.AccentColor }):Play()
+		end)
+		hit.MouseLeave:Connect(function()
+			TweenService:Create(row_frame, TweenInfo.new(0.18), {
+				BackgroundTransparency = 0.15,
+			}):Play()
+			TweenService:Create(row_stroke, TweenInfo.new(0.18), { Transparency = 0.9 }):Play()
+			TweenService:Create(arrow, TweenInfo.new(0.18), { TextColor3 = Config.UI.SubTextColor }):Play()
+		end)
+
+		return collect_row(row_frame)
+	end
+
+	local function build_page(page, specs)
+		page_rows[page] = {}
+		intro_collect = page_rows[page]
+		local y = 6
+		for _, spec in ipairs(specs) do
+			local row
+			if spec.kind == "chip" then
+				row = create_chip(page, spec.text, y)
+				y = y + 30
+			elseif spec.kind == "toggle" then
+				row = create_toggle(page, y, spec.text, spec.tbl, spec.key, spec.callback, spec.id)
+				y = y + 40
+			elseif spec.kind == "slider" then
+				row = create_slider(page, y, spec.text, spec.tbl, spec.key, spec.min, spec.max, spec.step, spec.callback)
+				y = y + 64
+			elseif spec.kind == "mode" then
+				row = create_mode_selector(page, y, spec.title, spec.tbl, spec.key, spec.options, spec.callback)
+				y = y + 94
+			elseif spec.kind == "keybind" then
+				row = create_keybind_row(page, y, spec.bind)
+				y = y + 38
+			elseif spec.kind == "action" then
+				row = create_action_row(page, y, spec.text, spec.callback, spec)
+				y = y + 40
+			end
+			if row then
+				attach_tip(row, spec.tip)
+			end
+		end
+		intro_collect = nil
+	end
+
 	-- ===== ABA AIMBOT =====
 	local aim_page = pages["Aimbot"]
-	page_rows[aim_page] = {}
-	intro_collect = page_rows[aim_page]
-	create_chip(aim_page, "AIMBOT")
-	local y = 34
-	create_toggle(aim_page, y, "🎯 Aimbot", Config.Aimbot, "Enabled", nil, "Aimbot")
-	y = y + 40
-	create_slider(aim_page, y, "⭕ FOV", Config.Aimbot, "FOV", 50, 400, 5, nil)
-	y = y + 64
-	create_slider(aim_page, y, "🎯 Suavidade", Config.Aimbot, "Smoothness", 0, 1, 0.05, nil)
-	y = y + 64
-	create_mode_selector(aim_page, y, "🎯 Ponto de mira", Config.Aimbot, "TargetMode", {
-		{
-			value = "Head",
-			label = "CABEÇA",
-			hint = "❗ Aumente a Suavidade: cabeça é o ponto mais escancarado.",
-			hint_color = Config.UI.RoseColor,
-		},
-		{
-			value = "Torso",
-			label = "TORSO",
-			hint = "Peito/torso: menos óbvio que a cabeça.",
-			hint_color = Config.UI.SubTextColor,
-		},
-		{
-			value = "Random",
-			label = "ALEATÓRIO",
-			hint = "Sorteia torso, braço ou perna a cada alvo.",
-			hint_color = Config.UI.SubTextColor,
-		},
-	})
-	y = y + 94
-	create_toggle(aim_page, y, "⭕ Mostrar FOV", Config.Aimbot, "ShowFOV", nil, "AimbotFOV")
-	y = y + 40
-	create_toggle(aim_page, y, "👁️ Visivel Apenas", Config.Aimbot, "VisibleCheck", nil)
-	y = y + 40
-	create_toggle(aim_page, y, "🛡️ Team Check", Config, "TeamCheck", nil)
-	y = y + 40
-	create_toggle(aim_page, y, "📦 Hitbox Expander", Config.Hitbox, "Enabled", function(state)
-		if not state then
+	build_page(aim_page, {
+		{ kind = "chip", text = "AIMBOT" },
+		{ kind = "toggle", text = "🎯 Aimbot", tbl = Config.Aimbot, key = "Enabled", id = "Aimbot", tip = "Trava a mira no alvo mais central do FOV enquanto segura o botão direito." },
+		{ kind = "slider", text = "⭕ FOV", tbl = Config.Aimbot, key = "FOV", min = 50, max = 400, step = 5, tip = "Raio em pixels de 1080p: escala sozinho em 1440p/4K." },
+		{ kind = "slider", text = "🎯 Suavidade", tbl = Config.Aimbot, key = "Smoothness", min = 0, max = 1, step = 0.05, tip = "Agora independe de FPS: mesmo ajuste em 60, 144 ou 240." },
+		{ kind = "mode", title = "🎯 Ponto de mira", tbl = Config.Aimbot, key = "TargetMode", options = {
+			{
+				value = "Head",
+				label = "CABEÇA",
+				hint = "❗ Aumente a Suavidade: cabeça é o ponto mais escancarado.",
+				hint_color = Config.UI.RoseColor,
+			},
+			{
+				value = "Torso",
+				label = "TORSO",
+				hint = "Peito/torso: menos óbvio que a cabeça.",
+				hint_color = Config.UI.SubTextColor,
+			},
+			{
+				value = "Random",
+				label = "ALEATÓRIO",
+				hint = "Sorteia torso, braço ou perna a cada alvo.",
+				hint_color = Config.UI.SubTextColor,
+			},
+		} },
+		{ kind = "toggle", text = "⭕ Mostrar FOV", tbl = Config.Aimbot, key = "ShowFOV", id = "AimbotFOV", tip = "O anel é o visual mais escancarado: use só enquanto ajusta." },
+		{ kind = "toggle", text = "👁️ Visível apenas", tbl = Config.Aimbot, key = "VisibleCheck", tip = "Só trava em alvo sem parede no caminho." },
+		{ kind = "toggle", text = "🛡️ Team Check", tbl = Config, key = "TeamCheck" },
+		{ kind = "toggle", text = "📦 Hitbox Expander", tbl = Config.Hitbox, key = "Enabled", callback = function(state)
+			if not state then
+				restore_all_hitboxes()
+			end
+		end, tip = "Só visual no cliente: em jogo validado no servidor o dano não muda." },
+		{ kind = "slider", text = "Fator Hitbox", tbl = Config.Hitbox, key = "ExpandFactor", min = 1, max = 3, step = 0.1, callback = function()
 			restore_all_hitboxes()
-		end
-	end)
-	y = y + 40
-	create_slider(aim_page, y, "Fator Hitbox", Config.Hitbox, "ExpandFactor", 1, 3, 0.1, nil)
-	intro_collect = nil
+		end },
+		{ kind = "toggle", text = "🖱️ Só ao atacar", tbl = Config.Hitbox, key = "HoldOnly", callback = function()
+			restore_all_hitboxes()
+		end, tip = "Expande só enquanto o botão esquerdo está pressionado." },
+		{ kind = "toggle", text = "🎯 Cabeça", tbl = Config.Hitbox.Parts, key = "Head", callback = function()
+			restore_all_hitboxes()
+		end },
+		{ kind = "toggle", text = "🎯 Torso", tbl = Config.Hitbox.Parts, key = "Torso", callback = function()
+			restore_all_hitboxes()
+		end },
+		{ kind = "toggle", text = "💪 Braços", tbl = Config.Hitbox.Parts, key = "Arms", callback = function()
+			restore_all_hitboxes()
+		end },
+		{ kind = "toggle", text = "🦵 Pernas", tbl = Config.Hitbox.Parts, key = "Legs", callback = function()
+			restore_all_hitboxes()
+		end },
+	})
 
 	-- ===== ABA ESP =====
 	local esp_page = pages["ESP"]
-	page_rows[esp_page] = {}
-	intro_collect = page_rows[esp_page]
-	create_chip(esp_page, "ESP")
-	y = 34
-	create_toggle(esp_page, y, "👁️ ESP", Config.ESP, "Enabled", function(state)
-		set_esp_enabled(state)
-	end, "ESP")
-	y = y + 40
-	create_toggle(esp_page, y, "✨ Highlight", Config.ESP, "HighlightEnabled", nil)
-	y = y + 40
-	create_toggle(esp_page, y, "📛 Nome", Config.ESP, "ShowName", nil)
-	y = y + 40
-	create_toggle(esp_page, y, "📏 Distancia", Config.ESP, "ShowDistance", nil)
-	y = y + 40
-	create_toggle(esp_page, y, "❤️ Vida", Config.ESP, "ShowHealth", nil)
-	intro_collect = nil
+	build_page(esp_page, {
+		{ kind = "chip", text = "ESP" },
+		{ kind = "toggle", text = "👁️ ESP", tbl = Config.ESP, key = "Enabled", callback = function(state)
+			set_esp_enabled(state)
+		end, id = "ESP", tip = "Atualiza a 10 Hz e limpa sozinho quem morreu ou saiu." },
+		{ kind = "toggle", text = "✨ Highlight", tbl = Config.ESP, key = "HighlightEnabled" },
+		{ kind = "toggle", text = "📛 Nome", tbl = Config.ESP, key = "ShowName" },
+		{ kind = "toggle", text = "📏 Distância", tbl = Config.ESP, key = "ShowDistance" },
+		{ kind = "toggle", text = "❤️ Vida em %", tbl = Config.ESP, key = "ShowHealth" },
+		{ kind = "toggle", text = "▢ Caixa (box)", tbl = Config.ESP, key = "ShowBox" },
+		{ kind = "toggle", text = "〰️ Linha (tracer)", tbl = Config.ESP, key = "ShowTracer" },
+		{ kind = "toggle", text = "🦴 Esqueleto", tbl = Config.ESP, key = "ShowSkeleton", tip = "Linhas nos ossos. Atualiza por frame, custa um pouco mais." },
+		{ kind = "toggle", text = "📊 Barra de vida", tbl = Config.ESP, key = "ShowHealthBar" },
+		{ kind = "toggle", text = "🎨 Cor por time", tbl = Config.ESP, key = "TeamColor", tip = "Aliado em turquesa, inimigo na cor do highlight." },
+	})
 
 	-- ===== ABA SPEED =====
 	local speed_page = pages["Speed"]
-	page_rows[speed_page] = {}
-	intro_collect = page_rows[speed_page]
-	create_chip(speed_page, "MOVIMENTO")
-	y = 34
-	create_toggle(speed_page, y, "⚡ WalkSpeed", Config.Speed, "WalkEnabled", function(state)
-		set_walk_enabled(state)
-	end, "Walk")
-	y = y + 40
-	create_slider(speed_page, y, "Velocidade", Config.Speed, "WalkSpeed", 1, 1000, 1, nil)
-	y = y + 64
-	create_toggle(speed_page, y, "🦘 Pulo Explosivo", Config.Speed, "JumpEnabled", function(state)
-		set_jump_enabled(state)
-	end, "Jump")
-	y = y + 40
-	create_slider(speed_page, y, "Forca do Pulo", Config.Speed, "JumpForce", 10, 1000, 10, nil)
-	intro_collect = nil
+	build_page(speed_page, {
+		{ kind = "chip", text = "MOVIMENTO" },
+		{ kind = "toggle", text = "⚡ WalkSpeed", tbl = Config.Speed, key = "WalkEnabled", callback = function(state)
+			set_walk_enabled(state)
+		end, id = "Walk", tip = "Desligar devolve a velocidade original, com o menu aberto ou não." },
+		{ kind = "slider", text = "Velocidade", tbl = Config.Speed, key = "WalkSpeed", min = 1, max = 1000, step = 1 },
+		{ kind = "toggle", text = "🦘 Pulo Explosivo", tbl = Config.Speed, key = "JumpEnabled", callback = function(state)
+			set_jump_enabled(state)
+		end, id = "Jump" },
+		{ kind = "slider", text = "Força do Pulo", tbl = Config.Speed, key = "JumpForce", min = 10, max = 1000, step = 10 },
+		{ kind = "toggle", text = "🧍 Anti-Ragdoll", tbl = Config.Movement, key = "AntiRagdoll", tip = "Tenta levantar de quedas/knockdown. O servidor pode reaplicar." },
+		{ kind = "toggle", text = "🪂 Anti-Fall", tbl = Config.Movement, key = "AntiFall", tip = "Limita a queda a -220 studs/s. Não é voo." },
+	})
 
 	-- ===== ABA FLY =====
 	local fly_page = pages["Fly"]
-	page_rows[fly_page] = {}
-	intro_collect = page_rows[fly_page]
-	create_chip(fly_page, "FLY & NOCLIP")
-	y = 34
-	create_toggle(fly_page, y, "🕊️ Fly", Config.Fly, "FlyEnabled", function(state)
-		set_fly_enabled(state)
-	end, "Fly")
-	y = y + 40
-	create_slider(fly_page, y, "Velocidade Fly", Config.Fly, "FlySpeed", 10, 300, 5, nil)
-	y = y + 64
-	create_toggle(fly_page, y, "🚪 NoClip", Config.Fly, "NoClipEnabled", function(state)
-		set_noclip_enabled(state)
-	end, "NoClip")
-	intro_collect = nil
+	build_page(fly_page, {
+		{ kind = "chip", text = "FLY & NOCLIP" },
+		{ kind = "toggle", text = "🕊️ Fly", tbl = Config.Fly, key = "FlyEnabled", callback = function(state)
+			set_fly_enabled(state)
+		end, id = "Fly", tip = "AlignOrientation + LinearVelocity: W/A/S/D no plano, Space sobe, Shift desce." },
+		{ kind = "slider", text = "Velocidade Fly", tbl = Config.Fly, key = "FlySpeed", min = 10, max = 300, step = 5 },
+		{ kind = "slider", text = "Velocidade vertical", tbl = Config.Fly, key = "VerticalSpeed", min = 10, max = 300, step = 5 },
+		{ kind = "toggle", text = "🚪 NoClip", tbl = Config.Fly, key = "NoClipEnabled", callback = function(state)
+			set_noclip_enabled(state)
+		end, id = "NoClip" },
+	})
 
 	-- ===== ABA VISUAL =====
 	local visual_page = pages["Visual"]
-	page_rows[visual_page] = {}
-	intro_collect = page_rows[visual_page]
-	create_chip(visual_page, "VISUAL")
-	y = 34
-	create_toggle(visual_page, y, "☀️ Full Bright", Config.Visual, "FullBrightEnabled", function(state)
-		set_fullbright_enabled(state)
-	end, "FullBright")
-	y = y + 40
-	create_toggle(visual_page, y, "📊 HUD Regiao/Ping/FPS", Config.HUD, "Enabled", function(state)
-		set_hud_enabled(state)
-	end, "HUD")
-	intro_collect = nil
+	build_page(visual_page, {
+		{ kind = "chip", text = "VISUAL" },
+		{ kind = "toggle", text = "☀️ Full Bright", tbl = Config.Visual, key = "FullBrightEnabled", callback = function(state)
+			set_fullbright_enabled(state)
+		end, id = "FullBright" },
+		{ kind = "toggle", text = "📊 HUD Região/Ping/FPS", tbl = Config.HUD, key = "Enabled", callback = function(state)
+			set_hud_enabled(state)
+		end, id = "HUD" },
+		{ kind = "chip", text = "PERFIL" },
+		{ kind = "mode", title = "🎚️ Perfil de config", tbl = Config.Profile, key = "Mode", options = {
+			{ value = "Off", label = "OFF", hint = "Usa exatamente o que você configurou.", hint_color = Config.UI.SubTextColor },
+			{ value = "Legit", label = "LEGIT", hint = "Mira suave, FOV baixo, sem ESP, speed 24.", hint_color = Config.UI.SubTextColor },
+			{ value = "Rage", label = "RAGE", hint = "Lock total, ESP box/tracer, hitbox 1.4x, speed 80.", hint_color = Config.UI.SubTextColor },
+		}, callback = function(mode)
+			apply_profile(mode)
+			if ui.screen then
+				task.defer(function()
+					if unload_flag or not ui.screen then
+						return
+					end
+					create_menu()
+				end)
+			end
+		end },
+		{ kind = "toggle", text = "📌 Auto por jogo", tbl = Config.Profile, key = "AutoByPlace", tip = "Salva o perfil escolhido por PlaceId em FrostHubProfiles.cfg." },
+		{ kind = "chip", text = "INTERFACE" },
+		{ kind = "slider", text = "Escala da UI", tbl = Config.UI, key = "Scale", min = 0.75, max = 1.5, step = 0.05, callback = function(value)
+			if ui.canvas_scale then
+				ui.canvas_scale.Scale = value
+			end
+		end },
+		{ kind = "slider", text = "Opacidade", tbl = Config.UI, key = "Opacity", min = 0.6, max = 1, step = 0.05, callback = function(value)
+			if ui.canvas then
+				ui.canvas.GroupTransparency = 1 - value
+			end
+		end },
+		{ kind = "mode", title = "❄️ Tema", tbl = Config.UI, key = "Theme", options = {
+			{ value = "Ice", label = "ICE", hint = "Azul gelo + turquesa (padrão froztgames).", hint_color = Config.UI.SubTextColor },
+			{ value = "Violet", label = "VIOLET", hint = "Lavanda + índigo.", hint_color = Config.UI.SubTextColor },
+			{ value = "Rose", label = "ROSE", hint = "Rosa + violeta.", hint_color = Config.UI.SubTextColor },
+		}, callback = function(name)
+			apply_theme(name)
+			mark_config_dirty()
+			if ui.screen then
+				task.defer(function()
+					if unload_flag or not ui.screen then
+						return
+					end
+					create_menu()
+					create_indicator()
+					create_hud()
+				end)
+			end
+		end },
+		{ kind = "slider", text = "Volume do clique", tbl = Config.UI, key = "ClickVolume", min = 0, max = 1, step = 0.05 },
+		{ kind = "toggle", text = "🔇 Mudo", tbl = Config.UI, key = "ClickMuted" },
+		{ kind = "action", text = "🔊 Testar som", callback = function()
+			play_click(Config.UI.ClickVolume)
+		end },
+	})
 
 	-- ===== ABA RADAR =====
 	local radar_page = pages["Radar"]
-	page_rows[radar_page] = {}
-	intro_collect = page_rows[radar_page]
-	create_chip(radar_page, "RADAR")
-	y = 34
-	create_toggle(radar_page, y, "🗺️ Radar Tatico", Config.Radar, "Enabled", function(state)
-		if state then
-			radar_start()
-		else
-			radar_stop()
+	build_page(radar_page, {
+		{ kind = "chip", text = "RADAR" },
+		{ kind = "toggle", text = "🗺️ Radar Tático", tbl = Config.Radar, key = "Enabled", callback = function(state)
+			if state then
+				radar_start()
+			else
+				radar_stop()
+			end
+		end, id = "Radar" },
+		{ kind = "slider", text = "Alcance", tbl = Config.Radar, key = "Range", min = 80, max = 600, step = 10 },
+		{ kind = "action", text = "🔍 Zoom perto · 120m", callback = function()
+			Config.Radar.Range = 120
+			mark_config_dirty()
+			show_toast("radar: 120m")
+		end },
+		{ kind = "action", text = "🔍 Zoom médio · 250m", callback = function()
+			Config.Radar.Range = 250
+			mark_config_dirty()
+			show_toast("radar: 250m")
+		end },
+		{ kind = "action", text = "🔍 Zoom longe · 450m", callback = function()
+			Config.Radar.Range = 450
+			mark_config_dirty()
+			show_toast("radar: 450m")
+		end },
+		{ kind = "toggle", text = "❄️ Filtro Gelado", tbl = Config.Radar, key = "FrostFilter", id = "RadarFilter" },
+		{ kind = "toggle", text = "🔄 Girar com a câmera", tbl = Config.Radar, key = "RotateWithCamera", tip = "Desligado = norte fixo. Ligado = topo do radar é onde você olha." },
+		{ kind = "toggle", text = "↕️ Diferença de altura", tbl = Config.Radar, key = "ShowHeight", tip = "Mostra ↑/↓ e os studs de diferença no nome." },
+	})
+
+	-- ===== ABA SERVIDOR =====
+	local function copy_text(text, label)
+		local setter = env().setclipboard or setclipboard or toclipboard
+		local ok = false
+		if type(setter) == "function" then
+			ok = pcall(setter, text)
 		end
-	end, "Radar")
-	y = y + 40
-	create_slider(radar_page, y, "Alcance", Config.Radar, "Range", 80, 600, 10, nil)
-	y = y + 64
-	create_toggle(radar_page, y, "❄️ Filtro Gelido", Config.Radar, "FrostFilter", nil, "RadarFilter")
-	intro_collect = nil
+		if ok then
+			show_toast("📋 copiado: " .. (label or "ok"), Config.UI.Accent2Color)
+		else
+			show_toast("executor sem clipboard", Config.UI.RoseColor)
+		end
+	end
+
+	local function join_server(job_id)
+		local ok = pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, job_id, LocalPlayer)
+		end)
+		if ok then
+			show_toast("teleportando...", Config.UI.Accent2Color)
+		else
+			show_toast("falha ao teleportar", Config.UI.RoseColor)
+		end
+	end
+
+	local function rejoin()
+		if game.JobId == nil or game.JobId == "" then
+			show_toast("sem JobId neste servidor", Config.UI.RoseColor)
+			return
+		end
+		join_server(game.JobId)
+	end
+
+	local function server_hop()
+		local body = http_get("https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=100")
+		if not body then
+			show_toast("HttpGet indisponível", Config.UI.RoseColor)
+			return
+		end
+		local ok, data = pcall(function()
+			return HttpService:JSONDecode(body)
+		end)
+		if not ok or type(data) ~= "table" or type(data.data) ~= "table" then
+			show_toast("API de servidores falhou", Config.UI.RoseColor)
+			return
+		end
+		local candidates = {}
+		for _, server in ipairs(data.data) do
+			if type(server) == "table" and server.id and server.id ~= game.JobId then
+				if (server.playing or 0) < (server.maxPlayers or 0) then
+					table.insert(candidates, server.id)
+				end
+			end
+		end
+		if #candidates == 0 then
+			show_toast("nenhum servidor com vaga", Config.UI.RoseColor)
+			return
+		end
+		join_server(candidates[math.random(1, #candidates)])
+	end
+
+	local server_page = pages["Servidor"]
+	local server_specs = {
+		{ kind = "chip", text = "SERVIDOR" },
+		{ kind = "action", text = "📋 Copiar JobId", callback = function()
+			copy_text(game.JobId, "JobId")
+		end },
+		{ kind = "action", text = "📋 Copiar PlaceId", callback = function()
+			copy_text(tostring(game.PlaceId), "PlaceId")
+		end },
+		{ kind = "action", text = "👥 Copiar lista de jogadores", callback = function()
+			local names = {}
+			for _, player in ipairs(Players:GetPlayers()) do
+				table.insert(names, player.Name)
+			end
+			copy_text(table.concat(names, "\n"), #names .. " jogadores")
+		end },
+		{ kind = "action", text = "🔁 Rejoin", callback = rejoin, confirm = true, danger = true, tip = "Teleporta para o mesmo servidor. 2 cliques." },
+		{ kind = "action", text = "🌐 Server hop", callback = server_hop, confirm = true, danger = true, tip = "Escolhe um servidor público com vaga. 2 cliques." },
+		{ kind = "chip", text = "JOGADORES" },
+	}
+	local listed = 0
+	for _, player in ipairs(Players:GetPlayers()) do
+		if listed >= 14 then
+			break
+		end
+		listed = listed + 1
+		table.insert(server_specs, {
+			kind = "action",
+			text = "📋 " .. player.Name .. (player == LocalPlayer and " (você)" or ""),
+			callback = function()
+				copy_text(player.Name, player.Name)
+			end,
+		})
+	end
+	build_page(server_page, server_specs)
 
 	-- ===== ABA TECLAS =====
 	local keys_page = pages["Teclas"]
-	page_rows[keys_page] = {}
-	intro_collect = page_rows[keys_page]
-	create_chip(keys_page, "TECLAS")
-	y = 34
+	local key_specs = { { kind = "chip", text = "TECLAS" } }
 	for _, bind in ipairs(KeyBinds) do
-		create_keybind_row(keys_page, y, bind)
-		y = y + 38
+		table.insert(key_specs, { kind = "keybind", bind = bind })
 	end
-	intro_collect = nil
+	table.insert(key_specs, { kind = "action", text = "↺ Resetar teclas", callback = function()
+		for _, bind in ipairs(KeyBinds) do
+			Config.UI[bind.key] = DEFAULT_KEYS[bind.key]
+			local refresh = ui.keybind_refresh[bind.key]
+			if refresh then
+				refresh()
+			end
+		end
+		if ui.pill_hint then
+			ui.pill_hint.Text = Config.UI.MenuKey.Name .. " abre/fecha"
+		end
+		if ui.refresh_info then
+			ui.refresh_info()
+		end
+		mark_config_dirty()
+		show_toast("teclas restauradas", Config.UI.Accent2Color)
+	end, tip = "Volta F1–F10 e salva." })
+	build_page(keys_page, key_specs)
 
 	-- ===== ABA INFO =====
 	local info_page = pages["Info"]
@@ -3373,39 +4726,112 @@ local function create_menu()
 	collect_row(info_title)
 
 	local info = Instance.new("TextLabel")
-	info.Size = UDim2.new(1, -16, 0, 470)
+	info.Size = UDim2.new(1, -16, 0, 420)
 	info.Position = UDim2.new(0, 8, 0, 42)
 	info.BackgroundTransparency = 1
-	info.Font = Enum.Font.Gotham
-	info.TextSize = 12
+	info.Font = Enum.Font.Code
+	info.TextSize = 11
 	info.TextColor3 = Config.UI.SubTextColor
 	info.TextXAlignment = Enum.TextXAlignment.Left
 	info.TextYAlignment = Enum.TextYAlignment.Top
 	info.TextWrapped = true
-	info.Text = [[
-🎮 ATALHOS (reconfiguraveis na aba "Teclas"):
-[F1] Menu
-[F2] Aimbot
-[F3] ESP
-[F4] Free Cam
-[F5] WalkSpeed
-[F6] Pulo Explosivo
-[F7] Fly
-[F8] NoClip
-[F9] Full Bright
-[F10] Radar Tatico
-[Botao Dir.] Aimbot (Hold)
-
-🎯 Aimbot lock instantaneo com FOV e wall check
-🗺️ Radar tatico com nome, HP e distancia
-👁️ ESP com highlight, nome, vida e distancia
-
-config ao vivo: getgenv().FrostHub
-kill: ALTO-DESTRUIÇÃO na sidebar (2 cliques)
-unload: getgenv().FrostHub_Unload()
-estetica: froztgames.web.app
-]]
 	info.Parent = info_page
+
+	local function onoff(value)
+		return value and "ON" or "OFF"
+	end
+
+	local function build_info_text()
+		if not info.Parent then
+			return
+		end
+		local mode_label = Config.Aimbot.TargetMode == "Head" and "CABEÇA"
+			or (Config.Aimbot.TargetMode == "Torso" and "TORSO" or "ALEATÓRIO")
+		local lines = {
+			"❄️ FROSTHUB ULTRA " .. Config.Version,
+			"froztgames.web.app",
+			"",
+			"ATALHOS (reconfiguráveis em Teclas)",
+		}
+		for _, bind in ipairs(KeyBinds) do
+			table.insert(lines, string.format("[%s] %s", Config.UI[bind.key].Name, bind.label))
+		end
+		table.insert(lines, "[Botão direito] Aimbot (hold)")
+		table.insert(lines, "")
+		table.insert(lines, "AIMBOT")
+		table.insert(lines, string.format(
+			"Ponto: %s · FOV %d · suavidade %.2f · wall %s",
+			mode_label,
+			Config.Aimbot.FOV,
+			Config.Aimbot.Smoothness,
+			onoff(Config.Aimbot.VisibleCheck)
+		))
+		table.insert(lines, "Suavidade por tempo: igual em 60, 144 e 240 fps.")
+		table.insert(lines, "")
+		table.insert(lines, "MOVIMENTO")
+		table.insert(lines, string.format(
+			"WalkSpeed %s (%d) · Pulo %s (%d)",
+			onoff(Config.Speed.WalkEnabled),
+			Config.Speed.WalkSpeed,
+			onoff(Config.Speed.JumpEnabled),
+			Config.Speed.JumpForce
+		))
+		table.insert(lines, string.format(
+			"Fly %s (%d/%d) · NoClip %s",
+			onoff(Config.Fly.FlyEnabled),
+			Config.Fly.FlySpeed,
+			Config.Fly.VerticalSpeed,
+			onoff(Config.Fly.NoClipEnabled)
+		))
+		table.insert(lines, string.format(
+			"Anti-Ragdoll %s · Anti-Fall %s",
+			onoff(Config.Movement.AntiRagdoll),
+			onoff(Config.Movement.AntiFall)
+		))
+		table.insert(lines, "")
+		table.insert(lines, "ESP · RADAR")
+		table.insert(lines, string.format(
+			"ESP %s · box %s · tracer %s · barra %s",
+			onoff(Config.ESP.Enabled),
+			onoff(Config.ESP.ShowBox),
+			onoff(Config.ESP.ShowTracer),
+			onoff(Config.ESP.ShowHealthBar)
+		))
+		table.insert(lines, string.format(
+			"Radar %s · %dm · altura %s · gira com a câmera %s",
+			onoff(Config.Radar.Enabled),
+			math.floor(Config.Radar.Range),
+			onoff(Config.Radar.ShowHeight),
+			onoff(Config.Radar.RotateWithCamera)
+		))
+		table.insert(lines, "")
+		table.insert(lines, "PERFIL · CONFIG")
+		table.insert(lines, string.format(
+			"Perfil: %s · auto por jogo %s",
+			Config.Profile.Mode,
+			onoff(Config.Profile.AutoByPlace)
+		))
+		table.insert(lines, string.format(
+			"Tema %s · escala %d%% · opacidade %d%%",
+			Config.UI.Theme,
+			math.floor(Config.UI.Scale * 100 + 0.5),
+			math.floor(Config.UI.Opacity * 100 + 0.5)
+		))
+		table.insert(lines, "Config salva em FrostHubConfig.cfg.")
+		table.insert(lines, "Teclas, cores, tamanhos e módulos persistem.")
+		table.insert(lines, "")
+		table.insert(lines, "HITBOX")
+		table.insert(lines, "Expansão é só no cliente. Em jogo com validação")
+		table.insert(lines, "no servidor o dano não muda.")
+		table.insert(lines, "")
+		table.insert(lines, "config ao vivo: getgenv().FrostHub")
+		table.insert(lines, "kill: ALTO-DESTRUIÇÃO na sidebar (2 cliques)")
+		table.insert(lines, "unload: getgenv().FrostHub_Unload()")
+		info.Text = table.concat(lines, "\n")
+		info.Size = UDim2.new(1, -16, 0, math.max(340, #lines * 15 + 20))
+	end
+	build_info_text()
+	ui.refresh_info = build_info_text
 	collect_row(info)
 	intro_collect = nil
 
@@ -3431,30 +4857,41 @@ estetica: froztgames.web.app
 
 	local resize_start = nil
 	local resize_origin = nil
+	local resized = false
 	resize.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			local scale = math.clamp(Config.UI.Scale, 0.75, 1.5)
 			resize_start = input.Position
-			resize_origin = frame.AbsoluteSize
+			resize_origin = frame.AbsoluteSize / scale
 		end
 	end)
 	ui_track(UserInputService.InputChanged:Connect(function(input)
 		if resize_start and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - resize_start
+			local scale = math.clamp(Config.UI.Scale, 0.75, 1.5)
+			local delta = (input.Position - resize_start) / scale
 			local view = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-			local abs = frame.AbsolutePosition
-			local max_w = math.max(Config.UI.MinWidth, view.X - math.max(abs.X, 0))
-			local max_h = math.max(Config.UI.MinHeight, view.Y - math.max(abs.Y, 0))
+			local max_w = math.max(Config.UI.MinWidth, view.X / scale - 16)
+			local max_h = math.max(Config.UI.MinHeight, view.Y / scale - 16)
 			local w = math.clamp(math.max(Config.UI.MinWidth, resize_origin.X + delta.X), Config.UI.MinWidth, max_w)
 			local h = math.clamp(math.max(Config.UI.MinHeight, resize_origin.Y + delta.Y), Config.UI.MinHeight, max_h)
+			local old_w = Config.UI.WindowWidth
+			local old_h = Config.UI.WindowHeight
 			frame.Size = UDim2.new(0, w, 0, h)
+			-- ancora no centro: compensa para o canto superior esquerdo ficar parado
+			frame.Position = frame.Position + UDim2.fromOffset((w - old_w) / 2, (h - old_h) / 2)
 			Config.UI.WindowWidth = w
 			Config.UI.WindowHeight = h
+			resized = true
 			clamp_frame_on_screen()
 		end
 	end))
 	ui_track(UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			resize_start = nil
+			if resized then
+				resized = false
+				mark_config_dirty()
+			end
 		end
 	end))
 
@@ -3509,7 +4946,7 @@ end
 -- ====================== INDICADOR ======================
 local indicator = { gui = nil, conns = {}, tweens = {} }
 
-local function create_indicator()
+create_indicator = function()
 	for _, conn in ipairs(indicator.conns) do
 		pcall(function()
 			conn:Disconnect()
@@ -3673,6 +5110,7 @@ local function create_indicator()
 	hint.TextXAlignment = Enum.TextXAlignment.Left
 	hint.ZIndex = 3
 	hint.Parent = pill
+	ui.pill_hint = hint
 
 	local scale = Instance.new("UIScale")
 	scale.Parent = pill
@@ -3886,7 +5324,7 @@ set_hud_enabled = function(state)
 	save_hud_state()
 end
 
-local function create_hud()
+create_hud = function()
 	for _, conn in ipairs(hud.conns) do
 		pcall(function()
 			conn:Disconnect()
@@ -4181,10 +5619,11 @@ local function show_notification()
 	msg.Size = UDim2.new(1, -58, 0, 20)
 	msg.Position = UDim2.new(0, 56, 0, 31)
 	msg.BackgroundTransparency = 1
-	msg.Text = Config.UI.MenuKey.Name .. " abre/fecha o hub · ou clique no ❄ do canto"
+	msg.Text = Config.Version .. " · " .. Config.News
 	msg.TextColor3 = Config.UI.SubTextColor
 	msg.Font = Enum.Font.Gotham
-	msg.TextSize = 11
+	msg.TextSize = 10
+	msg.TextTruncate = Enum.TextTruncate.AtEnd
 	msg.TextXAlignment = Enum.TextXAlignment.Left
 	msg.Parent = frame
 
@@ -4443,6 +5882,18 @@ local function create_loading(build, reveal)
 	status.TextTransparency = 0.15
 	status.Parent = center
 
+	local news = Instance.new("TextLabel")
+	news.Size = UDim2.new(1, -24, 0, 16)
+	news.Position = UDim2.new(0, 12, 0, 228)
+	news.BackgroundTransparency = 1
+	news.Text = Config.Version .. " · " .. Config.News
+	news.TextColor3 = Config.UI.AccentColor
+	news.Font = Enum.Font.Code
+	news.TextSize = 9
+	news.TextTransparency = 0.45
+	news.TextTruncate = Enum.TextTruncate.AtEnd
+	news.Parent = center
+
 	local tagline = Instance.new("TextLabel")
 	tagline.Size = UDim2.new(1, 0, 0, 14)
 	tagline.Position = UDim2.new(0, 0, 0, 258)
@@ -4527,13 +5978,39 @@ local function on_input_began(input, gpe)
 			local button = ui.rebind_button
 			ui.rebinding = nil
 			ui.rebind_button = nil
+			local old_key = Config.UI[ui_key]
+			local swapped_label = nil
 			if input.KeyCode ~= Enum.KeyCode.Escape then
+				for _, bind in ipairs(KeyBinds) do
+					if bind.key ~= ui_key and Config.UI[bind.key] == input.KeyCode then
+						Config.UI[bind.key] = old_key
+						swapped_label = bind.label
+						local refresh = ui.keybind_refresh[bind.key]
+						if refresh then
+							refresh()
+						end
+					end
+				end
 				Config.UI[ui_key] = input.KeyCode
 			end
 			if button then
 				button.Text = Config.UI[ui_key].Name
 				button.BackgroundColor3 = Config.UI.ControlColor
 				button.TextColor3 = Config.UI.TextColor
+			end
+			if input.KeyCode ~= Enum.KeyCode.Escape then
+				if ui.pill_hint then
+					ui.pill_hint.Text = Config.UI.MenuKey.Name .. " abre/fecha"
+				end
+				if ui.refresh_info then
+					ui.refresh_info()
+				end
+				mark_config_dirty()
+				if swapped_label then
+					show_toast("tecla trocada com " .. swapped_label, Config.UI.Accent2Color)
+				else
+					show_toast("tecla: " .. Config.UI[ui_key].Name)
+				end
 			end
 		end
 		return
@@ -4566,33 +6043,57 @@ local function on_input_began(input, gpe)
 		end
 	end
 
+	local toggled = false
 	if input.KeyCode == Config.UI.AimbotKey then
 		Config.Aimbot.Enabled = not Config.Aimbot.Enabled
 		Config.Aimbot.ShowFOV = Config.Aimbot.Enabled
 		refresh_toggle("Aimbot")
 		refresh_toggle("AimbotFOV")
+		show_toast("🎯 Aimbot " .. (Config.Aimbot.Enabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.ESPKey then
 		set_esp_enabled(not Config.ESP.Enabled)
+		show_toast("👁️ ESP " .. (Config.ESP.Enabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.RadarKey then
 		if radar.active then
 			radar_stop()
 		else
 			radar_start()
 		end
+		show_toast("🗺️ Radar " .. (radar.active and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.FreeCamKey then
 		toggle_freecam()
+		show_toast("🎥 FreeCam " .. (freecam_state.active and "ON" or "OFF"))
 	elseif input.KeyCode == Config.UI.WalkKey then
 		set_walk_enabled(not Config.Speed.WalkEnabled)
+		show_toast("⚡ WalkSpeed " .. (Config.Speed.WalkEnabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.JumpKey then
 		set_jump_enabled(not Config.Speed.JumpEnabled)
+		show_toast("🦘 Pulo " .. (Config.Speed.JumpEnabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.FlyKey then
 		set_fly_enabled(not Config.Fly.FlyEnabled)
+		show_toast("🕊️ Fly " .. (Config.Fly.FlyEnabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.NoClipKey then
 		set_noclip_enabled(not Config.Fly.NoClipEnabled)
+		show_toast("🚪 NoClip " .. (Config.Fly.NoClipEnabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Config.UI.FullBrightKey then
 		set_fullbright_enabled(not Config.Visual.FullBrightEnabled)
+		show_toast("☀️ FullBright " .. (Config.Visual.FullBrightEnabled and "ON" or "OFF"))
+		toggled = true
 	elseif input.KeyCode == Enum.KeyCode.Space then
 		space_held = true
+	end
+	if toggled then
+		mark_config_dirty()
+		if ui.refresh_info then
+			ui.refresh_info()
+		end
 	end
 end
 
@@ -4624,59 +6125,102 @@ local function main_render(dt)
 	if unload_flag then
 		return
 	end
-	update_fov_ring()
-	if input_lock.locked then
-		holding_aim = false
-	end
-	update_esp()
-	radar_update()
-	update_freecam(dt)
+	guard_loop("render", function()
+		update_fov_ring()
+		if input_lock.locked then
+			holding_aim = false
+		end
+		esp_clock = esp_clock + dt
+		if esp_clock >= 0.1 then
+			esp_clock = 0
+			update_esp()
+		end
+		update_esp_drawings()
+		radar_update()
+		update_freecam(dt)
+	end)
 end
 
 local function main_heartbeat()
 	if unload_flag then
 		return
 	end
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local locked = input_lock.locked
-	if hum and Config.Speed.WalkEnabled and not locked then
-		if default_walkspeed == nil or default_walkspeed <= 0 then
-			local current = hum.WalkSpeed
-			if current > 0 and current <= 100 then
-				default_walkspeed = current
+	guard_loop("heartbeat", function()
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local locked = input_lock.locked
+		if hum and Config.Speed.WalkEnabled and not locked then
+			if default_walkspeed == nil or default_walkspeed <= 0 then
+				local current = hum.WalkSpeed
+				if current > 0 and current <= 100 then
+					default_walkspeed = current
+				end
+			end
+			hum.WalkSpeed = Config.Speed.WalkSpeed
+			walk_speed_dirty = true
+		end
+		if Config.Speed.JumpEnabled and space_held and not locked and hum and hum.Health > 0
+			and not Config.Fly.FlyEnabled and not freecam_state.active then
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if root then
+				local vel = root.AssemblyLinearVelocity
+				root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.Speed.JumpForce, vel.Z)
 			end
 		end
-		hum.WalkSpeed = Config.Speed.WalkSpeed
-		walk_speed_dirty = true
-	end
-	if Config.Speed.JumpEnabled and space_held and not locked then
-		local root = char and char:FindFirstChild("HumanoidRootPart")
-		if root then
-			local vel = root.AssemblyLinearVelocity
-			root.AssemblyLinearVelocity = Vector3.new(vel.X, Config.Speed.JumpForce, vel.Z)
+		if Config.Movement.AntiFall and hum and hum.Health > 0
+			and not Config.Fly.FlyEnabled and not freecam_state.active then
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			if root then
+				local vel = root.AssemblyLinearVelocity
+				if vel.Y < -220 then
+					root.AssemblyLinearVelocity = Vector3.new(vel.X, -220, vel.Z)
+				end
+			end
 		end
-	end
-	update_fly()
+		if Config.Movement.AntiRagdoll and hum and hum.Health > 0 and not Config.Fly.FlyEnabled and not freecam_state.active and not hum.Sit then
+			if hum.PlatformStand then
+				hum.PlatformStand = false
+			end
+			local state = hum:GetState()
+			if state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Physics then
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end
+		end
+		update_fly()
+	end)
 end
 
 local function hitbox_loop()
 	while not unload_flag do
-		task.wait(0.5)
-		if Config.Hitbox.Enabled then
+		task.wait(0.25)
+		guard_loop("hitbox", function()
+			if not hitbox_should_expand() then
+				if next(hitbox_cache) ~= nil then
+					restore_all_hitboxes()
+				end
+				return
+			end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if is_enemy(player) and player.Character then
 					expand_character(player.Character)
 				end
 			end
-		end
+			for char in pairs(hitbox_cache) do
+				if not char.Parent then
+					hitbox_cache[char] = nil
+				end
+			end
+		end)
 	end
 end
 
 local function noclip_loop()
 	while not unload_flag do
 		task.wait(0.2)
-		if Config.Fly.NoClipEnabled then
+		guard_loop("noclip", function()
+			if not Config.Fly.NoClipEnabled then
+				return
+			end
 			local char = LocalPlayer.Character
 			if char then
 				for _, part in ipairs(char:GetDescendants()) do
@@ -4686,7 +6230,12 @@ local function noclip_loop()
 					end
 				end
 			end
-		end
+			for part in pairs(noclip_saved) do
+				if not part.Parent then
+					noclip_saved[part] = nil
+				end
+			end
+		end)
 	end
 end
 
@@ -4696,6 +6245,11 @@ unload = function()
 		return
 	end
 	unload_flag = true
+	-- invalida o save agendado: senão ele grava depois do teardown, com flags desligadas
+	config_save_token = config_save_token + 1
+	-- salva antes do teardown: os setters abaixo desligam flags de propósito,
+	-- e a config não deve perder o que o usuário deixou ligado
+	pcall(save_config)
 	pcall(function()
 		RunService:UnbindFromRenderStep(CURSOR_BIND)
 	end)
@@ -4780,6 +6334,11 @@ unload = function()
 		hud.gui = nil
 	end
 	pcall(save_hud_state)
+	if toast_state.gui then
+		toast_state.gui:Destroy()
+		toast_state.gui = nil
+		toast_state.frame = nil
+	end
 	if fov_circle then
 		pcall(function()
 			fov_circle:Remove()
@@ -4812,6 +6371,19 @@ RunService:BindToRenderStep(AIM_BIND, Enum.RenderPriority.Camera.Value + 5, aim_
 start_stats()
 create_indicator()
 create_hud()
+
+local auto_profile = profile_for_place()
+if auto_profile then
+	Config.Profile.Mode = auto_profile
+end
+if Config.Profile.Mode == "Legit" or Config.Profile.Mode == "Rage" then
+	apply_profile(Config.Profile.Mode)
+else
+	apply_loaded_state()
+end
+
+task.spawn(check_update)
+
 create_loading(function()
 	if unload_flag then
 		return
